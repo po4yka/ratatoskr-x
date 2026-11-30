@@ -90,9 +90,11 @@ pub async fn create_disposable_database() -> (String, String, sqlx::PgPool) {
         .await
         .expect("an administrative connection");
     let name = format!("ratatoskr_x_test_{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(&format!(
+    // A database name cannot be a bind parameter. `name` is the fixed prefix and a v7 UUID made
+    // just above, so no input reaches this text.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"create database "{name}" template template0 locale_provider icu icu_locale 'und-x-icu' encoding 'UTF8'"#
-    ))
+    )))
     .execute(&admin)
     .await
     .expect("a disposable database");
@@ -104,10 +106,14 @@ pub async fn create_disposable_database() -> (String, String, sqlx::PgPool) {
 /// # Panics
 /// Panics when the drop fails; a leaked disposable database would poison later runs.
 pub async fn drop_disposable_database(name: &str, admin: &sqlx::PgPool) {
-    sqlx::query(&format!(r#"drop database if exists "{name}" with (force)"#))
-        .execute(admin)
-        .await
-        .expect("the disposable database is dropped");
+    // A database name cannot be a bind parameter. `name` comes from
+    // `create_disposable_database`, which makes it from a fixed prefix and a v7 UUID.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"drop database if exists "{name}" with (force)"#
+    )))
+    .execute(admin)
+    .await
+    .expect("the disposable database is dropped");
 }
 
 #[tokio::test]

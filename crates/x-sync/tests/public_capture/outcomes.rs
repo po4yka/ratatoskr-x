@@ -343,28 +343,26 @@ async fn assert_unrepresentable_post_ends_unavailable(unrepresentable: PublicPos
     assert_eq!(error.code.as_str(), "social.source.unavailable");
     assert!(!error.retryable);
     assert_eq!(
-        count(
-            &test,
-            &format!(
-                "select count(*) from x_archive.explicit_sources where owner = '{}'",
-                poison.owner
-            )
+        sqlx::query_scalar::<_, i64>(
+            "select count(*) from x_archive.explicit_sources where owner = $1"
         )
-        .await,
+        .bind(poison.owner)
+        .fetch_one(test.database.pool())
+        .await
+        .expect("the count is readable"),
         0,
         "no source for the poison capture"
     );
     assert_eq!(
-        count(
-            &test,
-            &format!(
-                "select count(*) from x_archive.outbox_events \
-                  where event_type like 'social.source.%' \
-                    and payload->>'tenant_id' = 'user:{}'",
-                poison.owner
-            )
+        sqlx::query_scalar::<_, i64>(
+            "select count(*) from x_archive.outbox_events \
+              where event_type like 'social.source.%' \
+                and payload->>'tenant_id' = $1"
         )
-        .await,
+        .bind(format!("user:{}", poison.owner))
+        .fetch_one(test.database.pool())
+        .await
+        .expect("the count is readable"),
         0,
         "no social event for the poison capture"
     );
@@ -467,14 +465,13 @@ async fn a_protected_post_another_tenant_synced_is_never_published_to_the_captur
         0
     );
     assert_eq!(
-        count(
-            &test,
-            &format!(
-                "select count(*) from x_archive.outbox_events \
-                 where payload::text like '%{PROTECTED_TEXT}%'"
-            )
+        sqlx::query_scalar::<_, i64>(
+            "select count(*) from x_archive.outbox_events where payload::text like $1"
         )
-        .await,
+        .bind(format!("%{PROTECTED_TEXT}%"))
+        .fetch_one(test.database.pool())
+        .await
+        .expect("the count is readable"),
         0,
         "nothing the other tenant was allowed to read leaves the service"
     );

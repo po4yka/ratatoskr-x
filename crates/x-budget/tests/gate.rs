@@ -68,11 +68,10 @@ fn expected_window_start(from: DateTime<Utc>) -> DateTime<Utc> {
 /// Seeds one account row and returns its generated identifier.
 async fn seed_account(database: &Database, provider_user_id: &str) -> uuid::Uuid {
     let account = uuid::Uuid::now_v7();
-    database
-        .query_raw(&format!(
-            "insert into x_archive.accounts (id, provider_user_id) \
-             values ('{account}', '{provider_user_id}')"
-        ))
+    sqlx::query("insert into x_archive.accounts (id, provider_user_id) values ($1, $2)")
+        .bind(account)
+        .bind(provider_user_id)
+        .execute(database.pool())
         .await
         .expect("the account row seeds");
     account

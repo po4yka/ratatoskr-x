@@ -97,11 +97,10 @@ fn wired_service(test: &TestDatabase, revocation_url: String) -> ConnectionServi
 
 async fn seed_account(test: &TestDatabase, provider_user_id: &str) -> uuid::Uuid {
     let account_id = uuid::Uuid::now_v7();
-    test.database
-        .query_raw(&format!(
-            "insert into x_archive.accounts (id, provider_user_id) \
-             values ('{account_id}', '{provider_user_id}')"
-        ))
+    sqlx::query("insert into x_archive.accounts (id, provider_user_id) values ($1, $2)")
+        .bind(account_id)
+        .bind(provider_user_id)
+        .execute(test.database.pool())
         .await
         .expect("the account row seeds");
     account_id

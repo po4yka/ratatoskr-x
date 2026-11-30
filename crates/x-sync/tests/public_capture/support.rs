@@ -189,7 +189,7 @@ pub(crate) async fn reports(test: &TestDatabase) -> Vec<(EventEnvelope, Operatio
         .collect()
 }
 
-pub(crate) async fn count(test: &TestDatabase, sql: &str) -> i64 {
+pub(crate) async fn count(test: &TestDatabase, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql)
         .fetch_one(test.database.pool())
         .await

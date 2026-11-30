@@ -59,9 +59,11 @@ impl TestDatabase {
             .map_err(PersistenceError::Connect)?;
 
         let name = format!("ratatoskr_x_test_{}", uuid::Uuid::now_v7().simple());
-        let created = sqlx::query(&format!(
+        // A database name cannot be a bind parameter. `name` is the fixed prefix and a v7 UUID made
+        // just above, so no input reaches this text.
+        let created = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"create database "{name}" template template0 locale_provider icu icu_locale 'und-x-icu' encoding 'UTF8'"#
-        ))
+        )))
         .execute(&admin)
         .await;
         admin.close().await;
@@ -129,10 +131,12 @@ impl TestDatabase {
             .connect(&Self::admin_url())
             .await
             .map_err(PersistenceError::Connect)?;
-        let dropped = sqlx::query(&format!(
+        // A database name cannot be a bind parameter. `self.name` is set only by `create`, from a
+        // fixed prefix and a v7 UUID.
+        let dropped = sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"drop database if exists "{}" with (force)"#,
             self.name
-        ))
+        )))
         .execute(&admin)
         .await;
         admin.close().await;

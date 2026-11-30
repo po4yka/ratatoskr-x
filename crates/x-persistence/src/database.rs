@@ -54,13 +54,14 @@ impl Database {
         transaction.commit().await.map_err(PersistenceError::Schema)
     }
 
-    /// Runs one statement and returns the result.
+    /// Runs one static statement and returns the result. The text is a literal, so no value can
+    /// be spliced into it; bind values through [`Self::pool`] instead.
     ///
     /// # Errors
     /// When the query fails.
     pub async fn query_raw(
         &self,
-        sql: &str,
+        sql: &'static str,
     ) -> Result<sqlx::postgres::PgQueryResult, PersistenceError> {
         sqlx::query(sql)
             .execute(&self.pool)

@@ -43,29 +43,30 @@ ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-con
 ratatoskr-document-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "1756034314a15d3a83d5c7d15b172da502990e98" }
 
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
-async-nats = "0.50.0"
+async-nats = "0.53.0"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 figment = { version = "0.10.19", features = ["env"] }
-futures-util = "0.3.31"
+futures-util = "0.3.34"
 metrics = "0.24.6"
 metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 getrandom = "0.4.3"
-reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-sha2 = "0.11.0"
-sqlx = { version = "0.8.6", default-features = false, features = [
+sha2 = "0.11.2"
+sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls-ring",
     "postgres",
     "sqlite",
     "uuid",
     "chrono",
+    "json",
 ] }
-thiserror = "2.0.20"
-tokio = { version = "1.53.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
@@ -76,17 +77,17 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
     "registry",
     "std",
 ] }
-uuid = { version = "1.24.1", features = ["v7"] }
+uuid = { version = "1.29.3", features = ["v7"] }
 # Provider stubs for recorded-fixture tests only.
 wiremock = "0.6.5"
 # The loopback HTTPS fake of x-sync's `test-support` feature: a throwaway CA, a server certificate it
 # issues, and a TLS acceptor. Neither is compiled into a service binary.
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
-tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_lc_rs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
 # PEM parsing for the optional extra trust anchor file validated at configuration load.
-rustls-pki-types = { version = "1.15.1", features = ["std"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
 # Property-based payload-shape variations; dev-dependency of x-normalize only.
-proptest = "1.11.0"
+proptest = "1.12.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

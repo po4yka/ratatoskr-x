@@ -120,11 +120,10 @@ fn wired_service(test: &TestDatabase, token_url: String) -> ConnectionService {
 
 async fn seed_account(test: &TestDatabase, provider_user_id: &str) -> uuid::Uuid {
     let account_id = uuid::Uuid::now_v7();
-    test.database
-        .query_raw(&format!(
-            "insert into x_archive.accounts (id, provider_user_id) \
-             values ('{account_id}', '{provider_user_id}')"
-        ))
+    sqlx::query("insert into x_archive.accounts (id, provider_user_id) values ($1, $2)")
+        .bind(account_id)
+        .bind(provider_user_id)
+        .execute(test.database.pool())
         .await
         .expect("the account row seeds");
     account_id
@@ -187,10 +186,10 @@ async fn observe_write_exchange(
     let service = wired_service(&test, format!("{}/2/oauth2/token", server.uri()));
     let user = uuid::Uuid::from_u128(0x626f_6f6b_6d61_726b);
     let account = seed_account(&test, "provider-target-account").await;
-    test.database
-        .query_raw(&format!(
-            "update x_archive.accounts set internal_user_id = '{user}' where id = '{account}'"
-        ))
+    sqlx::query("update x_archive.accounts set internal_user_id = $1 where id = $2")
+        .bind(user)
+        .bind(account)
+        .execute(test.database.pool())
         .await
         .expect("the account is bound to the authenticated owner");
     let requested_scopes = vec![
@@ -277,17 +276,18 @@ async fn observe_write_exchange(
     .await
     .expect("the current credential is readable")
     .expect("the account retains a credential");
-    let activation_probe_rows = test
-        .database
-        .query_raw(&format!(
-            "insert into x_archive.bookmark_write_authorizations \
-             (account_id, oauth_intent_id, granted_scopes, status, authorized_at) \
-             values ('{account}', '{intent_id}', \
-                     array['users.read','tweet.read','bookmark.read','offline.access','bookmark.write'], \
-                     'active', '2026-08-26T12:00:00Z') \
-             on conflict (account_id) do nothing"
-        ))
-        .await
+    let activation_probe_rows = sqlx::query(
+        "insert into x_archive.bookmark_write_authorizations \
+         (account_id, oauth_intent_id, granted_scopes, status, authorized_at) \
+         values ($1, $2, \
+                 array['users.read','tweet.read','bookmark.read','offline.access','bookmark.write'], \
+                 'active', '2026-08-26T12:00:00Z') \
+         on conflict (account_id) do nothing",
+    )
+    .bind(account)
+    .bind(intent_id)
+    .execute(test.database.pool())
+    .await
         .expect("the activation existence probe executes")
         .rows_affected();
     let rejected_grants = sqlx::query_as(
