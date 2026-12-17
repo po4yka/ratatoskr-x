@@ -175,3 +175,32 @@ async fn a_stopped_bus_task_makes_readiness_fail_and_names_the_bus() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn a_healthy_relay_pass_does_not_bring_back_readiness_after_a_bus_task_stopped() {
+    let state = Arc::new(RuntimeState::new());
+    state.mark_database_ready();
+    state.set_bus_ready(true);
+    let router = admin_router(state.clone(), String::new);
+    let request = || {
+        Request::builder()
+            .uri("/health/ready")
+            .body(Body::empty())
+            .expect("request")
+    };
+
+    state.mark_bus_stopped();
+    // The outbox relay keeps reporting its own verdict every pass until the drain stops it.
+    state.set_bus_ready(true);
+    let mut after = router.oneshot(request()).await.expect("infallible");
+    assert_eq!(
+        after.status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a stopped bus task keeps the service out of readiness"
+    );
+    let body = body_string(&mut after).await;
+    assert!(
+        body.contains("not_ready") && body.contains("\"bus\""),
+        "{body}"
+    );
+}

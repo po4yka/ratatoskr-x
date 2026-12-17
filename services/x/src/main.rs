@@ -99,7 +99,7 @@ async fn run() -> Result<(), BootstrapError> {
                 () = wait_for_signal() => {}
                 exit = next_exit(&tasks) => {
                     // Any bus task returning before shutdown is a fault: never stay ready.
-                    state.set_bus_ready(false);
+                    state.mark_bus_stopped();
                     let reason = describe_exit(exit);
                     tracing::error!(%reason, "a bus task stopped; shutting down");
                     if let Ok(mut slot) = failure.lock() {
