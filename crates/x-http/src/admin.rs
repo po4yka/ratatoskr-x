@@ -20,8 +20,10 @@ use x_core::identity;
 const BUS_UNCONFIGURED: u8 = 0;
 /// Every broker task is running.
 const BUS_UP: u8 = 1;
-/// A broker task stopped; the service can no longer finish its work.
+/// A running broker task reports itself unhealthy, for example a relay that cannot publish.
 const BUS_DOWN: u8 = 2;
+/// A broker task stopped; the service can no longer finish its work. Terminal.
+const BUS_STOPPED: u8 = 3;
 
 /// The lifecycle phase after bootstrap completed.
 const READY: u8 = 1;
@@ -53,14 +55,26 @@ impl RuntimeState {
         self.database_ready.store(true, Ordering::Release);
     }
 
-    /// Records whether the service's broker tasks are running.
+    /// Records the health that a running broker task reports.
     ///
     /// The first call registers the `bus` readiness check; a service without broker tasks never
-    /// calls it and has no such check. `false` is how a stopped consumer, worker or relay makes
-    /// the service leave readiness instead of only logging the error.
+    /// calls it and has no such check. A running task reports its health here, so `false` can
+    /// become `true` again. After [`Self::mark_bus_stopped`] the call has no effect.
     pub fn set_bus_ready(&self, ready: bool) {
-        self.bus
-            .store(if ready { BUS_UP } else { BUS_DOWN }, Ordering::Release);
+        let next = if ready { BUS_UP } else { BUS_DOWN };
+        // `Err` means the bus is already stopped, which a health report must not undo.
+        let _ = self
+            .bus
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current != BUS_STOPPED).then_some(next)
+            });
+    }
+
+    /// Records that a consumer, worker or relay stopped, so the service leaves readiness instead
+    /// of only logging the error. Terminal: the tasks that keep running until the drain cannot
+    /// bring readiness back with [`Self::set_bus_ready`].
+    pub fn mark_bus_stopped(&self) {
+        self.bus.store(BUS_STOPPED, Ordering::Release);
     }
 
     /// Marks bootstrap complete.
