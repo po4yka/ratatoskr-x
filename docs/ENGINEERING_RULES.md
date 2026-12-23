@@ -2,7 +2,7 @@
 
 This file holds the detailed rules that `AGENTS.md` points to. Read the section for the subsystem you
 change. `AGENTS.md` (Invariants) comes first when the two seem to differ. The specs under
-`openspec/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
+`docs/specs/` state the behaviour that exists today; a rule here that no spec or code covers yet
 still binds the change that adds the behaviour.
 
 ## OAuth and credentials
@@ -16,7 +16,7 @@ still binds the change that adds the behaviour.
 - Rotate and revoke credentials explicitly, and audit credential changes and external mutations.
 - Redact provider errors before a user sees them.
 
-Current behaviour: [`oauth-connection`](../openspec/specs/oauth-connection/spec.md).
+Current behaviour: [`oauth-connection`](specs/oauth-connection.md).
 
 ## Synchronization
 
@@ -37,9 +37,9 @@ Current behaviour: [`oauth-connection`](../openspec/specs/oauth-connection/spec.
 - If X supplies an authoritative save or removal time one day, add explicit authority fields and
   change the shared contract. Do not change the meaning of an existing observation field.
 
-Current behaviour: [`bookmark-snapshot`](../openspec/specs/bookmark-snapshot/spec.md),
-[`bookmark-incremental-scan`](../openspec/specs/bookmark-incremental-scan/spec.md) and
-[`folder-snapshot`](../openspec/specs/folder-snapshot/spec.md).
+Current behaviour: [`bookmark-snapshot`](specs/bookmark-snapshot.md),
+[`bookmark-incremental-scan`](specs/bookmark-incremental-scan.md) and
+[`folder-snapshot`](specs/folder-snapshot.md).
 
 ## Rate limits and budgets
 
@@ -51,7 +51,7 @@ Current behaviour: [`bookmark-snapshot`](../openspec/specs/bookmark-snapshot/spe
 - Do not fetch an unchanged referenced post or its media again without need.
 - A sync plan has to be aware of its cost, and the cost has to be observable.
 
-Current behaviour: [`api-budget`](../openspec/specs/api-budget/spec.md).
+Current behaviour: [`api-budget`](specs/api-budget.md).
 
 ## Posts, media and links
 
@@ -72,8 +72,8 @@ Current behaviour: [`api-budget`](../openspec/specs/api-budget/spec.md).
   the capture or sync provenance. This service does not fetch the article. Knowledge can later
   combine the two, and it keeps the claims of the post apart from the content of the article.
 
-Current behaviour: [`post-normalization`](../openspec/specs/post-normalization/spec.md) and
-[`linked-article-capture`](../openspec/specs/linked-article-capture/spec.md).
+Current behaviour: [`post-normalization`](specs/post-normalization.md) and
+[`linked-article-capture`](specs/linked-article-capture.md).
 
 ## Write-back
 
@@ -83,7 +83,7 @@ Current behaviour: [`post-normalization`](../openspec/specs/post-normalization/s
   reconcile provider state after a mutation.
 - Report a truthful partial success when the provider mutation succeeds and local indexing fails.
 
-Current behaviour: [`bookmark-writeback`](../openspec/specs/bookmark-writeback/spec.md).
+Current behaviour: [`bookmark-writeback`](specs/bookmark-writeback.md).
 
 ## Compliance
 
@@ -93,7 +93,7 @@ Current behaviour: [`bookmark-writeback`](../openspec/specs/bookmark-writeback/s
 - Tell provider deletion apart from a temporary API failure and from a lost scope.
 - Publish the removal or availability change so that downstream projections and indexes can clean up.
 
-Current behaviour: [`compliance-revalidation`](../openspec/specs/compliance-revalidation/spec.md).
+Current behaviour: [`compliance-revalidation`](specs/compliance-revalidation.md).
 
 ## Legacy import
 
@@ -105,7 +105,7 @@ Current behaviour: [`compliance-revalidation`](../openspec/specs/compliance-reva
 - Report counts, conflicts and unmapped records. Keep the import idempotent and restartable.
 
 Current behaviour:
-[`legacy-field-theory-transition`](../openspec/specs/legacy-field-theory-transition/spec.md). The
+[`legacy-field-theory-transition`](specs/legacy-field-theory-transition.md). The
 operator procedure is [`cutover/field-theory.md`](cutover/field-theory.md).
 
 ## Persistence and events
@@ -123,8 +123,8 @@ operator procedure is [`cutover/field-theory.md`](cutover/field-theory.md).
   because the broker ACL allows only the inbox prefix that it sets. `deploy/nats/identity.conf` is a
   copy of the stanza that `ratatoskr-platform` owns, so change the two together.
 
-Current behaviour: [`x-archive-schema`](../openspec/specs/x-archive-schema/spec.md),
-[`social-source-publication`](../openspec/specs/social-source-publication/spec.md), the section
+Current behaviour: [`x-archive-schema`](specs/x-archive-schema.md),
+[`social-source-publication`](specs/social-source-publication.md), the section
 "Explicit browser-capture command" of [`README.md`](../README.md#explicit-browser-capture-command) and
 the subject table in [`ARCHITECTURE.md`](ARCHITECTURE.md#x-bus-subjects).
 

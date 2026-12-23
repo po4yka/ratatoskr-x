@@ -52,15 +52,8 @@ The operator listener defaults to `127.0.0.1:9087` (host only). Port `8080` is t
 
 The command list above and the `gate` job's `run:` steps are one list by rule; a step in `.github/workflows/ci.yml` diffs them and fails on drift, treating this document as the wrong side.
 
-### OpenSpec checks, unchanged
-
-```bash
-git diff --check
-openspec validate --all --strict
-openspec validate --archived
-```
-
-`.github/workflows/openspec.yml` runs the two OpenSpec commands in CI alongside product CI.
+For a change to documents only, `git diff --check` is enough. `.github/workflows/fleet.yml` checks the
+fleet invariants on every change.
 
 ## Workflow
 
@@ -72,24 +65,14 @@ openspec validate --archived
 
 Default CI uses synthetic fixtures and never personal X credentials.
 
-## What a clone needs before you plan a change
+## After you clone
 
-A change is planned with OpenSpec, which is a CLI a clone installs for itself. Use the version
-`.github/workflows/openspec.yml` pins, so your terminal and the gate answer the same:
-
-```bash
-npm install --global @fission-ai/openspec@1.10.0
-```
-
-Cross-repository behaviour lives in a store, and registering one is per-machine state that no
-repository can turn on for you — the same kind of step as `git config core.hooksPath .githooks`:
+Turn on the pre-commit hook, which refuses a private key or a credential in a URL. Git cannot turn it on
+for you, so each clone does it once:
 
 ```bash
-git clone git@github.com:po4yka/ratatoskr-workspace.git <path>
-openspec store register <path> --id ratatoskr-workspace
+git config core.hooksPath .githooks
 ```
-
-`openspec doctor` reports whether both are in place.
 
 ## The Rust skills in this repository
 
