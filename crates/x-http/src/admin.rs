@@ -65,7 +65,7 @@ impl RuntimeState {
         // `Err` means the bus is already stopped, which a health report must not undo.
         let _ = self
             .bus
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 (current != BUS_STOPPED).then_some(next)
             });
     }

@@ -233,13 +233,11 @@ async fn audit_and_diagnostics_exclude_tokens_headers_content_and_raw_bodies() {
     let refusal_display = refusal_result
         .as_ref()
         .err()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(ToString::to_string);
     let provider_display = direct_provider_result
         .as_ref()
         .err()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_default(ToString::to_string);
     let runtime_diagnostics = format!(
         "{service:?}\n{provider:?}\n{success_consent:?}\n{uncertain_consent:?}\n\
          {refusal_consent:?}\n{dry_run_consent:?}\n{success_result:?}\n{uncertain_result:?}\n\

@@ -423,10 +423,7 @@ pub(super) fn parse_x_status_url(value: &str) -> (Option<String>, Option<String>
     ) {
         return (None, None);
     }
-    let segments: Vec<_> = url
-        .path_segments()
-        .map(Iterator::collect)
-        .unwrap_or_default();
+    let segments: Vec<_> = url.path_segments().map_or_default(Iterator::collect);
     let Some(status_position) = segments.iter().position(|segment| *segment == "status") else {
         return (None, None);
     };

@@ -6,11 +6,11 @@ The service is a Rust workspace with typed configuration, structured telemetry, 
 
 ## Toolchain
 
-Rust/Tokio pinned by `rust-toolchain.toml` (1.97.0), axum for the admin listener, SQLx/PostgreSQL without the migrate feature — `schema.sql` is edited in place while development status forbids migrations. Reqwest/Rustls carries the OAuth token adapter behind recorded provider fixtures served by WireMock in tests; AES-256-GCM encrypts credentials under an environment-provided key; pure normalization of official API payloads lives in `crates/x-normalize` with no I/O dependencies; `async-nats` carries the JetStream consumers and the outbox relay. The suites use the PostgreSQL and NATS containers below, not testcontainers.
+Rust/Tokio pinned by `rust-toolchain.toml` (1.100.1), axum for the admin listener, SQLx/PostgreSQL without the migrate feature — `schema.sql` is edited in place while development status forbids migrations. Reqwest/Rustls carries the OAuth token adapter behind recorded provider fixtures served by WireMock in tests; AES-256-GCM encrypts credentials under an environment-provided key; pure normalization of official API payloads lives in `crates/x-normalize` with no I/O dependencies; `async-nats` carries the JetStream consumers and the outbox relay. The suites use the PostgreSQL and NATS containers below, not testcontainers.
 
 ## Code size limits
 
-`clippy.toml` beside the manifest carries the limits: msrv 1.97, function-length threshold 100, argument threshold 7, nesting threshold 5, and a disallowed-methods rule that reserves `std::env::var` for `x_core::config`. The one limit clippy cannot express — file length — is the 850-line ratchet step in `.github/workflows/ci.yml`. The numbers follow `ratatoskr-workspace/docs/QUALITY_GATES.md`; each sits at the worst case the sibling trees measured, so a regression fails and finished work does not.
+`clippy.toml` beside the manifest carries the limits: msrv 1.100, function-length threshold 100, argument threshold 7, nesting threshold 5, and a disallowed-methods rule that reserves `std::env::var` for `x_core::config`. The one limit clippy cannot express — file length — is the 850-line ratchet step in `.github/workflows/ci.yml`. The numbers follow `ratatoskr-workspace/docs/QUALITY_GATES.md`; each sits at the worst case the sibling trees measured, so a regression fails and finished work does not.
 
 ## The gate
 
@@ -22,7 +22,7 @@ docker run -d --name ratatoskr-x-pg -p 5432:5432 \
   -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=und-x-icu --encoding=UTF8" \
   postgres:17
 export X_TEST_DATABASE_URL=postgres://x:x@127.0.0.1:5432/x
-docker run -d --name ratatoskr-x-nats -p 14224:4222 nats:2.15.3-alpine --jetstream
+docker run -d --name ratatoskr-x-nats -p 14224:4222 nats:2.15.4-alpine --jetstream
 export X_TEST_NATS_URL=nats://127.0.0.1:14224
 ```
 
@@ -48,7 +48,7 @@ The service also refuses to start (exit code 78) without `RATATOSKR__PUBLIC_CAPT
 
 The operator listener defaults to `127.0.0.1:9087` (host only). Port `8080` is the Edge public API. `deploy/systemd/x.conf.example` is the operator example for all of the above; `services/x/tests/bootstrap.rs` loads it, so keep it in step with `x_core::config`.
 
-`services/x/tests/smoke.rs::readiness_follows_the_relay` and `services/x/tests/bus_identity.rs` start their own authorization-enabled brokers from the shipped stanza `deploy/nats/identity.conf` (the service connects under the inbox prefix `_INBOX_x`), so `nats-server` must be on `PATH` (CI copies it out of the NATS container it starts; locally, install it or put the binary from `nats:2.15.3-alpine` on `PATH`). A missing binary fails the test.
+`services/x/tests/smoke.rs::readiness_follows_the_relay` and `services/x/tests/bus_identity.rs` start their own authorization-enabled brokers from the shipped stanza `deploy/nats/identity.conf` (the service connects under the inbox prefix `_INBOX_x`), so `nats-server` must be on `PATH` (CI copies it out of the NATS container it starts; locally, install it or put the binary from `nats:2.15.4-alpine` on `PATH`). A missing binary fails the test.
 
 The command list above and the `gate` job's `run:` steps are one list by rule; a step in `.github/workflows/ci.yml` diffs them and fails on drift, treating this document as the wrong side.
 

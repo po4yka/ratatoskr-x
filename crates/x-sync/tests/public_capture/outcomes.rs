@@ -244,13 +244,9 @@ async fn terminal_failure(failure: PublicPostFailure) -> (String, String, bool, 
         reported.first().expect("the element exists").1.status,
         OperationStatus::Failed
     );
-    assert!(
-        reported
-            .first()
-            .expect("the element exists")
-            .1
-            .results
-            .is_empty()
+    assert_eq!(
+        reported.first().expect("the element exists").1.results,
+        [] as [ratatoskr_operation_contracts::OperationResultRef; 0]
     );
     let error = reported
         .first()

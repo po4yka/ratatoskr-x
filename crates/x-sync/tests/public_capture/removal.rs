@@ -190,7 +190,7 @@ async fn a_restored_post_is_preserved_again_as_a_new_source() {
     .run_due_once()
     .await
     .expect("the deletion");
-    assert!(source_ids(&test, owner).await.is_empty());
+    assert_eq!(source_ids(&test, owner).await, [] as [Uuid; 0]);
 
     seed_capture(&test, 3, owner).await;
     worker(

@@ -12,7 +12,6 @@ name = "x_budget"
 path = "src/lib.rs"
 
 [dependencies]
-ratatoskr-x-core.workspace       = true
 ratatoskr-x-persistence.workspace = true
 chrono.workspace                 = true
 thiserror.workspace              = true
