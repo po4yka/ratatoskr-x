@@ -1,12 +1,12 @@
 # Developing Ratatoskr X
 
-> Status: Active. Last reviewed: 2026-08-25
+> Status: Active. Last reviewed: 2026-12-23
 
-The first scaffold is implemented: a Rust workspace with typed configuration, structured telemetry, process-state endpoints, and the first-version `x_archive` schema. The official OAuth 2.0 Authorization Code connection with PKCE — encrypted credential envelopes, rotation-aware refresh with reuse detection, revocation, scope auditing — and classed durable per-account API budget gates are implemented. Official-payload post normalization, complete bookmark snapshots with durable checkpoints, atomic authority, and observed removals, safe frequent partial bookmark scans with watermarks, bounded budget use, gap escalation, and full-snapshot drift repair evidence, native folder-membership snapshots, the owner-scoped explicit browser-capture lane (NATS consumer, public app-only resolution worker, exactly-once operation reports), complete-envelope outbox facts with one JetStream relay, linked-article report consumption, exact Knowledge completion linkage, the bounded compliance revalidation/takedown application service, and separately consented idempotent bookmark add/remove with an official HTTP adapter are implemented. No external runtime/API/UI surface invokes write-back; the compliance HTTP adapter, periodic scheduler, Knowledge completion consumption, and legacy importer are also not wired.
+The service is a Rust workspace with typed configuration, structured telemetry, process-state endpoints, and the first-version `x_archive` schema. The official OAuth 2.0 Authorization Code connection with PKCE — encrypted credential envelopes, rotation-aware refresh with reuse detection, revocation, scope auditing — and classed durable per-account API budget gates are implemented. Official-payload post normalization, complete bookmark snapshots with durable checkpoints, atomic authority, and observed removals, safe frequent partial bookmark scans with watermarks, bounded budget use, gap escalation, and full-snapshot drift repair evidence, native folder-membership snapshots, the owner-scoped explicit browser-capture lane (NATS consumer, public app-only resolution worker, exactly-once operation reports), complete-envelope outbox facts with one JetStream relay, linked-article report consumption, exact Knowledge completion linkage, the bounded compliance revalidation/takedown application service, and separately consented idempotent bookmark add/remove with an official HTTP adapter are implemented. The Field Theory importer, shadow comparison and approval checklist run through the operator CLI `ratatoskr-x-transition` (see `docs/cutover/field-theory.md`). No external runtime/API/UI surface invokes write-back; the OAuth connection, the bookmark and folder sync, the compliance HTTP adapter, a periodic scheduler and Knowledge completion consumption are also not wired into the running service.
 
 ## Toolchain
 
-Rust/Tokio pinned by `rust-toolchain.toml` (1.97.0), axum for the admin listener, SQLx/PostgreSQL without the migrate feature — `schema.sql` is edited in place while development status forbids migrations. Reqwest/Rustls carries the OAuth token adapter behind recorded provider fixtures served by WireMock in tests; AES-256-GCM encrypts credentials under an environment-provided key; pure normalization of official API payloads lives in `crates/x-normalize` with no I/O dependencies; NATS JetStream and testcontainers arrive with the changes that need them.
+Rust/Tokio pinned by `rust-toolchain.toml` (1.97.0), axum for the admin listener, SQLx/PostgreSQL without the migrate feature — `schema.sql` is edited in place while development status forbids migrations. Reqwest/Rustls carries the OAuth token adapter behind recorded provider fixtures served by WireMock in tests; AES-256-GCM encrypts credentials under an environment-provided key; pure normalization of official API payloads lives in `crates/x-normalize` with no I/O dependencies; `async-nats` carries the JetStream consumers and the outbox relay. The suites use the PostgreSQL and NATS containers below, not testcontainers.
 
 ## Code size limits
 
@@ -14,7 +14,7 @@ Rust/Tokio pinned by `rust-toolchain.toml` (1.97.0), axum for the admin listener
 
 ## The gate
 
-Run it locally exactly as `.github/workflows/ci.yml` runs it. Integration tests need a PostgreSQL 17 cluster with ICU collation; start one disposable container and export its URL:
+Run it locally exactly as `.github/workflows/ci.yml` runs it. Integration tests need a PostgreSQL 17 cluster with ICU collation, and the `ratatoskr-x-capture` and `ratatoskr-x` suites need a NATS broker with JetStream. Start one disposable container of each and export the URLs:
 
 ```bash
 docker run -d --name ratatoskr-x-pg -p 5432:5432 \
@@ -22,6 +22,8 @@ docker run -d --name ratatoskr-x-pg -p 5432:5432 \
   -e POSTGRES_INITDB_ARGS="--locale-provider=icu --icu-locale=und-x-icu --encoding=UTF8" \
   postgres:17
 export X_TEST_DATABASE_URL=postgres://x:x@127.0.0.1:5432/x
+docker run -d --name ratatoskr-x-nats -p 14224:4222 nats:2.15.3-alpine --jetstream
+export X_TEST_NATS_URL=nats://127.0.0.1:14224
 ```
 
 ### Rust — also the CI gate

@@ -1,6 +1,6 @@
 # Ratatoskr X Architecture
 
-> Status: target architecture. The repository is in architecture bootstrap; this document defines the intended X account, bookmark, post, folder, and compliance boundaries.
+> Status: target architecture for the X account, bookmark, post, folder, and compliance boundaries. Much of it is implemented; `README.md` (Project status) says what runs today. Sections 3, 4, 14 and 18 give target crate, table, message and metric names. The names that exist are the members in `Cargo.toml`, the tables in `schema.sql`, the subjects in section 20, and the metrics in `README.md` (Observability).
 
 ## 1. Purpose
 

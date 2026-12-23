@@ -18,6 +18,7 @@ Required tests:
 - Compliance due/bound/account selection, one budget charge per provider call, available and
   indeterminate ledger evidence, atomic authoritative takedown, singleton tombstone/removal event,
   and delayed-work resurrection prevention.
+- Linked-article delegation and extractor-report consumption.
 - Field Theory legacy import/shadow reconciliation.
 
 Default tests use synthetic/WireMock fixtures; optional sandbox tests use a dedicated account and explicit budget.

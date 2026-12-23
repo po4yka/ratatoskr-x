@@ -2,7 +2,7 @@
 
 `ratatoskr-x` is the X account and bookmark archive bounded context for Ratatoskr. It authenticates a user through the official X OAuth flow, synchronizes bookmarks and bookmark folders, preserves normalized post content and media metadata, and publishes authoritative social-source events for indexing and analysis.
 
-> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. No external HTTP/message/UI surface invokes write-back yet; Knowledge completion consumption, timed compliance invocation, the compliance adapter, and legacy import are also not wired, so none is a live deployment claim.
+> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. The Field Theory import, shadow comparison and checklist run through the operator CLI `ratatoskr-x-transition`. The running service calls none of the OAuth connection, bookmark and folder sync, write-back, Knowledge completion consumption or compliance services yet, and the compliance adapter does not exist, so none of them is a live deployment claim.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -10,8 +10,8 @@
 >
 > - the API and the database keep their first version. There is no `v2` and no later major
 >   version.
-> - the database has no migrations. No schema exists yet. The first persistence change creates one
->   schema definition, and later schema changes edit it in place.
+> - the database has no migrations. One schema definition exists, and a schema change edits it in
+>   place.
 >
 > Only the repository owner changes this status.
 
@@ -55,13 +55,14 @@ The service owns the `x_archive.*` PostgreSQL schema defined in [`schema.sql`](s
 
 ```text
 accounts
+users
 credentials
 oauth_intents
+api_budget_windows
 bookmark_write_authorizations
 bookmark_write_consents
 bookmark_write_operations
 bookmark_write_audit_events
-users
 posts
 post_relations
 media
@@ -70,16 +71,30 @@ bookmark_folders
 bookmark_folder_items
 sync_runs
 snapshots
+snapshot_bookmark_items
+bookmark_snapshot_authority
+legacy_import_runs
+legacy_import_items
+legacy_shadow_reports
+legacy_transition_approvals
+snapshot_folder_membership_items
+folder_membership_snapshot_authority
+folder_membership_observations
+folder_capability_limits
+bookmark_incremental_state
+bookmark_reconciliation_repairs
 rate_limit_state
 social_sources
 social_source_revisions
 knowledge_analysis_links
 compliance_revalidation_ledger
 tombstones
-explicit_captures
-explicit_sources
+article_captures
+post_article_links
 outbox_events
 inbox_events
+explicit_captures
+explicit_sources
 ```
 
 Post and bookmark are separate entities. A post may exist without being bookmarked, and one bookmark may belong to several native folders.
@@ -241,7 +256,7 @@ unavailable
 unknown
 ```
 
-A revalidation worker updates authoritative API-derived projections according to provider policy while preserving local audit and snapshot records under the configured retention rules.
+The compliance service updates authoritative API-derived projections according to provider policy while preserving local audit and snapshot records under the configured retention rules.
 
 ## Rate limits and cost budgets
 
@@ -259,22 +274,20 @@ The service reports when a snapshot is delayed by budget or provider limits rath
 
 ## Commands and events
 
-Expected contracts include:
+The service exchanges these contracts today. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md#x-bus-subjects) lists the subjects and durables:
 
 ```text
-x.account.connected.v1
-x.account.reauth_required.v1
-x.bookmarks.sync_requested.v1
-x.bookmarks.snapshot_started.v1
-x.bookmarks.snapshot_completed.v1
-x.bookmark.observed.v1
-x.bookmark.removed.v1
-x.folder.membership.changed.v1
-x.post.upserted.v1
-x.post.unavailable.v1
-social.source.upserted.v1
-social.source.unavailable.v1
+consumes   social.capture.requested.v1
+consumes   platform.operation.reported.v1        (from the extractor)
+consumes   knowledge.deletion.acknowledged.v1
+publishes  platform.operation.reported.v1
+publishes  social.source.captured.v1
+publishes  social.source.updated.v1
+publishes  social.source.removed.v1
+publishes  content.capture.requested.v1
 ```
+
+`KnowledgeAnalysisService` accepts `knowledge.analysis.completed.v1`, but the service binary does not consume it yet.
 
 Events are idempotent under at-least-once delivery. Duplicate page or snapshot processing converges on the same post and bookmark records.
 
@@ -343,22 +356,19 @@ Field Theory categories become local tags or migration metadata, not native X fo
 
 ## Observability
 
-Core metrics include:
+The service exports these metrics today:
 
 ```text
-x_sync_duration
-x_bookmarks_seen
-x_full_snapshot_age
-x_partial_scan_pages
-x_rate_limit_remaining
-x_rate_limit_waits
-x_api_cost_budget_used
-x_folder_reconciliation_failures
-x_posts_changed
-x_bookmarks_removed
-x_reauth_required
-x_compliance_state_changes
+x_outbox_relay_unhealthy_total
+x_outbox_undeliverable_total
+x_public_capture_credential_rejected_total
+x_tombstone_refused_total
+x_tombstone_resent_total
+x_unacknowledged_tombstones
+x_oldest_unacknowledged_tombstone_age_seconds
 ```
+
+Metrics for bookmark sync, folders, budgets and compliance arrive when the service runs those paths. `docs/ARCHITECTURE.md` (Observability) lists the planned names.
 
 Every sync run records mode, pages, cursors, request budget, completeness, warnings, and state transitions.
 
@@ -374,21 +384,23 @@ Every sync run records mode, pages, cursors, request budget, completeness, warni
 
 ## Initial milestones
 
-1. Define account, credential, post, bookmark, folder, and snapshot schemas.
+1. Define account, credential, post, bookmark, folder, and snapshot schemas. *(done)*
 2. Implement OAuth PKCE and encrypted refresh-token storage. *(done)*
-3. Implement read-only bookmark pagination and post normalization. *(normalization done)*
-4. Add periodic complete snapshots and removal reconciliation.
-5. Add native folder synchronization.
+3. Implement read-only bookmark pagination and post normalization. *(library services done)*
+4. Add periodic complete snapshots and removal reconciliation. *(library services done; no
+   scheduler)*
+5. Add native folder synchronization. *(library services done; no scheduler)*
 6. Publish normalized social-source events. *(done)*
 7. Delegate linked articles to Extractor. *(durable request/result linkage done)*
 8. Integrate Knowledge analysis linkage and compliance revalidation. *(application services done;
-   runtime scheduling/transport pending)*
-9. Add separately consented idempotent bookmark write-back.
-10. Import Field Theory data and run shadow comparison.
+   runtime scheduling and completion consumption pending)*
+9. Add separately consented idempotent bookmark write-back. *(library service done; no external
+   caller)*
+10. Import Field Theory data and run shadow comparison. *(operator CLI done; no cutover)*
 
 ## Workspace integration
 
-`ratatoskr-workspace` pins this service (`workspace.toml` entry `x` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9087` in the port allocation table, the X stanza and the two Edge-provisioned durables `ratatoskr_x_browser_capture` and `ratatoskr_x_extractor_reports` in the bus ACL and durable checks. No composed Compose profile starts this service yet, and the cross-service evidence is the native smoke of changeset XR-021, which has reached the provider boundary of the explicit capture lane but not its success leg against X itself: that needs the owner's app-only credential. The service stays independently testable with recorded provider fixtures, a `wiremock` X API, and a loopback HTTPS fake with a throwaway CA.
+`ratatoskr-workspace` pins this service (`workspace.toml` entry `x` in the `social` profile, with the commit in `workspace.lock`) and its harness checks it against the rest of the fleet: the operator listener `9087` in the port allocation table, the X stanza and the three Edge-provisioned durables `ratatoskr_x_browser_capture`, `ratatoskr_x_extractor_reports` and `ratatoskr_x_deletion_acks` in the bus ACL and durable checks. No composed Compose profile starts this service yet, and the cross-service evidence is the native smoke of changeset XR-021, which has reached the provider boundary of the explicit capture lane but not its success leg against X itself: that needs the owner's app-only credential. The service stays independently testable with recorded provider fixtures, a `wiremock` X API, and a loopback HTTPS fake with a throwaway CA.
 
 ### Deployment
 
@@ -396,10 +408,14 @@ The host runs one PostgreSQL database, `ratatoskr`, and every service connects t
 
 ## Project status
 
-Plan items 1–8 in `docs/IMPLEMENTATION_PLAN.md` now have durable application behavior and tests.
+Plan items 1–9 in `docs/IMPLEMENTATION_PLAN.md` have durable application behavior and tests.
 For item 8, this means revision-deduplicated SocialSource requests, exact Knowledge completion
 linkage, the revalidation ledger, and replay-safe takedown outbox state. It does not mean live
 periodic execution of the compliance service: that requires a runtime scheduler and an
 official-provider compliance adapter, and no service path syncs bookmarks yet. The outbox relay and
-the explicit capture lane do run. Write-back and legacy migration
-remain planned.
+the explicit capture lane do run.
+
+For item 9, write-back is a callable library service with an official adapter, and no HTTP, message or
+UI surface invokes it. For item 10, the operator CLI `ratatoskr-x-transition` imports Field Theory
+evidence, compares it with a complete official snapshot and records the owner's approval. The cutover
+itself remains planned and needs a workspace changeset; see `docs/cutover/field-theory.md`.
