@@ -1,8 +1,8 @@
 # Bookmark snapshot
 
 How a complete pass over the official bookmark list of an account becomes the authoritative bookmark state.
-Only a complete pass proves that a bookmark is gone. The library implements this; the service does not start
-it yet.
+Only a complete pass over a list that proves its end shows that a bookmark is gone. The official X list does not prove
+it, see [live-bookmark-source](live-bookmark-source.md), so no production source gives a snapshot authority today.
 
 ## Enumeration
 
@@ -16,6 +16,16 @@ it yet.
   duplicate staged membership and removes nothing that it did not see.
 - Normalization refuses a page without posts, so a snapshot that meets an empty page cannot complete, see
   [post-normalization](post-normalization.md).
+- Only one pass of an account, full or incremental, runs at a time.
+- A post that the shared social contract cannot express is stored without a source event and counted in
+  `skipped_count`.
+
+## A list that does not prove its end
+
+- The bookmarks of each page are stored with that page, and an empty page is accepted.
+- The last page finishes the run. The snapshot stays incomplete, the authority does not move, no bookmark is removed and
+  no uncertain write is settled. The pass reports how many active bookmarks it did not see.
+- It clears the demand for a full snapshot, and its bookmarks become known to the incremental scan.
 
 ## Authority
 

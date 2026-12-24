@@ -16,7 +16,7 @@ that the tables must keep.
 
 | Area | Tables |
 |---|---|
-| accounts and OAuth | `accounts`, `credentials`, `oauth_intents`, `api_budget_windows`, `rate_limit_state` (not used yet) |
+| accounts and OAuth | `accounts`, `credentials`, `oauth_intents`, `api_budget_windows`, `provider_spend_days`, `rate_limit_state` |
 | content | `users`, `posts`, `post_relations`, `media` |
 | bookmarks | `bookmarks`, `sync_runs`, `snapshots`, `snapshot_bookmark_items`, `bookmark_snapshot_authority`, `bookmark_incremental_state`, `bookmark_reconciliation_repairs` |
 | folders | `bookmark_folders`, `bookmark_folder_items`, `snapshot_folder_membership_items`, `folder_membership_snapshot_authority`, `folder_membership_observations`, `folder_capability_limits` |
@@ -31,6 +31,7 @@ that the tables must keep.
   `revoked`, `suspended` or `paused`.
 - A credential keeps the hash of the refresh token that the last rotation retired.
 - An intent has the purpose `read_connection` or `bookmark_write`. Only a write intent names an account, and it must.
+- A spend day is keyed by the UTC date and belongs to no account.
 - A budget window is keyed by account, class (`read` or `bookmark_write`) and window start.
 
 ## Posts and media
@@ -49,7 +50,8 @@ that the tables must keep.
 - A removed bookmark keeps its row. Evidence from a complete snapshot and evidence from a confirmed write are separate
   columns. A later snapshot can change the current state, but it never deletes or changes write operations or audit
   entries.
-- Each account has one current snapshot, one scan watermark, one flag that demands a full snapshot and the last scan
+- `scan_settled` marks a bookmark where an incremental scan may stop.
+- Each account has one current snapshot, one flag that demands a full snapshot and the last scan
   outcome. The counts of a run cannot be negative.
 - One repair exists for each snapshot and bookmark.
 

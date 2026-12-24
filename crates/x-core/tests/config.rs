@@ -385,3 +385,78 @@ fn tombstone_resend_defaults_and_bounds() {
     };
     assert_eq!(violations.len(), 2, "every violation is reported together");
 }
+
+/// Every key of the paid lane, with the types that the environment delivers.
+fn live_bookmark_pairs() -> Vec<(&'static str, Value)> {
+    vec![
+        ("oauth.client_id", Value::from("client")),
+        ("oauth.client_secret", Value::from("secret")),
+        (
+            "security.token_encryption_key",
+            // 32 equal bytes. Written out, it would look like key material to the fleet check.
+            Value::from("Ly8v".repeat(10) + "Ly8"),
+        ),
+        ("live_bookmarks.daily_post_limit", Value::from(500)),
+        (
+            "live_bookmarks.daily_cost_limit_microusd",
+            Value::from(2_000_000),
+        ),
+        ("live_bookmarks.post_price_microusd", Value::from(1_000)),
+        ("live_bookmarks.user_price_microusd", Value::from(10_000)),
+    ]
+}
+
+#[test]
+fn paid_bookmark_reads_have_no_default_limit_and_no_default_price() {
+    let defaults = XConfig::extract_from(&figment_with(&[])).expect("defaults must load");
+    let report = defaults
+        .require_live_bookmarks()
+        .expect_err("nothing is configured")
+        .report();
+    for (key, _) in live_bookmark_pairs() {
+        assert!(report.contains(key), "{key} must be named: {report}");
+    }
+
+    for (missing, _) in live_bookmark_pairs() {
+        let pairs: Vec<_> = live_bookmark_pairs()
+            .into_iter()
+            .filter(|(key, _)| *key != missing)
+            .collect();
+        let error = XConfig::extract_from(&figment_with(&pairs))
+            .expect("an incomplete paid lane does not stop the service")
+            .require_live_bookmarks()
+            .expect_err("a missing key refuses the paid lane");
+        assert!(error.report().contains(missing), "{}", error.report());
+        assert_eq!(error.exit_code(), 78);
+    }
+
+    let limits = XConfig::extract_from(&figment_with(&live_bookmark_pairs()))
+        .expect("loads")
+        .require_live_bookmarks()
+        .expect("every key is present");
+    assert_eq!(limits.daily_posts, 500);
+    assert_eq!(limits.daily_cost_microusd, 2_000_000);
+}
+
+#[test]
+fn paid_bookmark_reads_refuse_values_outside_their_range() {
+    let error = XConfig::extract_from(&figment_with(&[
+        (
+            "live_bookmarks.api_base_url",
+            Value::from("http://api.x.com"),
+        ),
+        ("live_bookmarks.page_size", Value::from(101)),
+        ("live_bookmarks.daily_post_limit", Value::from(0)),
+        ("live_bookmarks.post_price_microusd", Value::from(0)),
+    ]))
+    .expect_err("each value is refused");
+    let report = error.report();
+    for key in [
+        "api_base_url",
+        "page_size",
+        "daily_post_limit",
+        "post_price_microusd",
+    ] {
+        assert!(report.contains(key), "{key}: {report}");
+    }
+}

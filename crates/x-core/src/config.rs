@@ -34,6 +34,8 @@ pub struct XConfig {
     pub bus: BusConfig,
     /// Public, app-only resolution of explicitly captured posts.
     pub public_capture: PublicCaptureConfig,
+    /// Paid reads of the bookmark list of a connected account.
+    pub live_bookmarks: LiveBookmarksConfig,
     /// How long a published removal waits for Knowledge's acknowledgement before it is sent again.
     pub tombstone: TombstoneConfig,
 }
@@ -74,6 +76,42 @@ pub struct PublicCaptureConfig {
     /// proxy and for the native smoke against a loopback HTTPS fake. It applies to that client
     /// only.
     pub extra_ca_file: Option<String>,
+}
+
+/// Paid reads of the official bookmark list. No limit and no price has a default, because each one
+/// decides how much money a day can cost: `ratatoskr-x-bookmarks` refuses to run without them.
+///
+/// Money is in millionths of a US dollar, so $0.005 is 5000.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveBookmarksConfig {
+    /// Base URL of the X API; `https` only.
+    pub api_base_url: String,
+    /// Posts for each request, 1 to 100.
+    pub page_size: u32,
+    /// The most posts that one UTC day may read, for the whole X app.
+    pub daily_post_limit: Option<u32>,
+    /// The most money that one UTC day may cost, for the whole X app.
+    pub daily_cost_limit_microusd: Option<u32>,
+    /// The price of one returned post.
+    pub post_price_microusd: Option<u32>,
+    /// The price of one returned author.
+    pub user_price_microusd: Option<u32>,
+    /// The price of one returned media object. Without it, media is not requested.
+    pub media_price_microusd: Option<u32>,
+}
+
+/// The limits and prices of [`LiveBookmarksConfig`], all present.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveBookmarkLimits {
+    /// The most posts of one UTC day.
+    pub daily_posts: u32,
+    /// The most money of one UTC day.
+    pub daily_cost_microusd: u32,
+    /// The price of one post.
+    pub post_price_microusd: u32,
+    /// The price of one author.
+    pub user_price_microusd: u32,
 }
 
 /// Credential-protection settings.
@@ -253,6 +291,15 @@ impl Default for XConfig {
                 poll_interval_seconds: 2,
                 extra_ca_file: None,
             },
+            live_bookmarks: LiveBookmarksConfig {
+                api_base_url: "https://api.x.com".to_owned(),
+                page_size: 100,
+                daily_post_limit: None,
+                daily_cost_limit_microusd: None,
+                post_price_microusd: None,
+                user_price_microusd: None,
+                media_price_microusd: None,
+            },
             tombstone: TombstoneConfig {
                 resend_after_seconds: 600,
                 resend_cap_seconds: 21_600,
@@ -282,6 +329,50 @@ impl XConfig {
                 );
                 ConfigError::Invalid { violations }
             })
+    }
+
+    /// The limits and prices that a paid read needs, when the whole live lane is configured.
+    ///
+    /// # Errors
+    /// [`ConfigError::Invalid`] naming every missing key: a limit, a price, the OAuth client or the
+    /// token encryption key.
+    pub fn require_live_bookmarks(&self) -> Result<LiveBookmarkLimits, ConfigError> {
+        let live = &self.live_bookmarks;
+        let mut violations = Violations::default();
+        for (key, present) in [
+            ("oauth.client_id", self.oauth.client_id.is_some()),
+            ("oauth.client_secret", self.oauth.client_secret.is_some()),
+            (
+                "security.token_encryption_key",
+                self.security.token_encryption_key.is_some(),
+            ),
+        ] {
+            if !present {
+                violations.push(format!("{key} is required for paid bookmark reads"));
+            }
+        }
+        let mut require = |key: &str, value: Option<u32>| {
+            value.unwrap_or_else(|| {
+                violations.push(format!(
+                    "live_bookmarks.{key} is required for paid bookmark reads and has no default"
+                ));
+                0
+            })
+        };
+        let limits = LiveBookmarkLimits {
+            daily_posts: require("daily_post_limit", live.daily_post_limit),
+            daily_cost_microusd: require(
+                "daily_cost_limit_microusd",
+                live.daily_cost_limit_microusd,
+            ),
+            post_price_microusd: require("post_price_microusd", live.post_price_microusd),
+            user_price_microusd: require("user_price_microusd", live.user_price_microusd),
+        };
+        if violations.is_empty() {
+            Ok(limits)
+        } else {
+            Err(ConfigError::Invalid { violations })
+        }
     }
 
     /// Extracts the configuration from an already-built figment and validates it.
@@ -394,6 +485,7 @@ fn validate(config: &XConfig) -> Violations {
         violations.push("bus.events_stream_name must not be empty");
     }
     validate_public_capture(&config.public_capture, &mut violations);
+    validate_live_bookmarks(&config.live_bookmarks, &mut violations);
     validate_tombstone(&config.tombstone, &mut violations);
     violations
 }
@@ -409,6 +501,29 @@ fn validate_tombstone(config: &TombstoneConfig, violations: &mut Violations) {
             "tombstone.resend_cap_seconds must be at least tombstone.resend_after_seconds and \
              at most 604800",
         );
+    }
+}
+
+fn validate_live_bookmarks(config: &LiveBookmarksConfig, violations: &mut Violations) {
+    if !config.api_base_url.starts_with("https://") {
+        violations.push("live_bookmarks.api_base_url must be an https URL");
+    }
+    if !(1..=100).contains(&config.page_size) {
+        violations.push("live_bookmarks.page_size must be between 1 and 100");
+    }
+    for (key, value) in [
+        ("daily_post_limit", config.daily_post_limit),
+        (
+            "daily_cost_limit_microusd",
+            config.daily_cost_limit_microusd,
+        ),
+        ("post_price_microusd", config.post_price_microusd),
+        ("user_price_microusd", config.user_price_microusd),
+        ("media_price_microusd", config.media_price_microusd),
+    ] {
+        if value == Some(0) {
+            violations.push(format!("live_bookmarks.{key} must be at least 1 when set"));
+        }
     }
 }
 

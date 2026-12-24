@@ -20,6 +20,9 @@ A refused envelope gives a typed error and no records at all.
   author and no post without an author is created.
 - The envelope holds no post.
 
+A caller that draws no conclusion from an absent post can first drop the posts of the first two kinds and gets their
+count. Only the [live bookmark source](live-bookmark-source.md) does this, because its pages are paid for.
+
 ## Records
 
 - A post carries its text, language, publication time, public counts, conversation id and the links that the provider

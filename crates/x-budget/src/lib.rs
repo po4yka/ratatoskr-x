@@ -3,3 +3,4 @@
 //! gated before any provider call happens.
 
 pub mod gate;
+pub mod spend;

@@ -36,6 +36,23 @@ RATATOSKR__PUBLIC_CAPTURE__MAX_ATTEMPTS=5
 RATATOSKR__PUBLIC_CAPTURE__BATCH_SIZE=8
 RATATOSKR__PUBLIC_CAPTURE__POLL_INTERVAL_SECONDS=2
 
+# Paid reads of the owner's bookmark list by `ratatoskr-x-bookmarks`; the service itself does not use
+# them. Limits and prices have no default, and the program refuses to start (exit 78) without them.
+# They cover one UTC day of the whole X app. Money is in millionths of a US dollar: 5000 is $0.005.
+# docs/specs/live-bookmark-source.md says what to set up at X first, the spending limit included.
+# One page of 100 posts is charged with its worst case first, 100 posts and 1100000 here, so a lower
+# daily limit is refused.
+# RATATOSKR__OAUTH__CLIENT_ID=CHANGE-ME
+# RATATOSKR__OAUTH__CLIENT_SECRET=CHANGE-ME
+# RATATOSKR__OAUTH__REDIRECT_URI=https://CHANGE-ME/callback
+# RATATOSKR__SECURITY__TOKEN_ENCRYPTION_KEY=CHANGE-ME
+# RATATOSKR__LIVE_BOOKMARKS__DAILY_POST_LIMIT=500
+# RATATOSKR__LIVE_BOOKMARKS__DAILY_COST_LIMIT_MICROUSD=2000000
+# RATATOSKR__LIVE_BOOKMARKS__POST_PRICE_MICROUSD=1000
+# RATATOSKR__LIVE_BOOKMARKS__USER_PRICE_MICROUSD=10000
+# RATATOSKR__LIVE_BOOKMARKS__MEDIA_PRICE_MICROUSD=
+# RATATOSKR__LIVE_BOOKMARKS__PAGE_SIZE=100
+
 # A social.source.removed.v1 fact is kept and published again until Knowledge acknowledges it, because
 # the events stream drops its oldest messages after 7 days or at 1 GiB. The first copy is sent
 # RESEND_AFTER_SECONDS after the original (30 to 86400), and each later wait doubles up to

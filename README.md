@@ -2,7 +2,7 @@
 
 `ratatoskr-x` is the X account and bookmark archive bounded context for Ratatoskr. It authenticates a user through the official X OAuth flow, synchronizes bookmarks and bookmark folders, preserves normalized post content and media metadata, and publishes authoritative social-source events for indexing and analysis.
 
-> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. The running service calls none of the OAuth connection, bookmark and folder sync, write-back, Knowledge completion consumption or compliance services yet, and the compliance adapter does not exist, so none of them is a live deployment claim.
+> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. The program `ratatoskr-x-bookmarks` reads the bookmark list of a connected account through the paid X API under a daily limit in posts and money ([`live-bookmark-source`](docs/specs/live-bookmark-source.md)); it was tested against a local stub only, and no route connects an account yet. The running service calls none of the OAuth connection, bookmark and folder sync, write-back, Knowledge completion consumption or compliance services yet, and the compliance adapter does not exist, so none of them is a live deployment claim.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -79,6 +79,7 @@ folder_capability_limits
 bookmark_incremental_state
 bookmark_reconciliation_repairs
 rate_limit_state
+provider_spend_days
 social_sources
 social_source_revisions
 knowledge_analysis_links
@@ -130,6 +131,22 @@ Invariant:
 > A partial bookmark scan can add or update state but cannot prove that a bookmark was removed.
 
 This protects local history from pagination errors, cost limits, rate limits, and interrupted jobs.
+
+The official list ends at 800 bookmarks and can end early, so even a finished pass over it is no proof of a removal. Today
+no production source can give a snapshot removal authority.
+
+### Paid reads
+
+Each page costs money, so reading is a command of the operator and not a loop of the service:
+
+```bash
+ratatoskr-x-bookmarks sync             # the newest bookmarks, up to one that is known
+ratatoskr-x-bookmarks estimate         # what a full pass can cost; sends nothing
+ratatoskr-x-bookmarks full-pass --yes  # the whole list, or the rest of an interrupted pass
+```
+
+The program refuses to start without a daily limit in posts, one in money, and the prices. What the owner must set up at X
+and in the configuration is in [`live-bookmark-source`](docs/specs/live-bookmark-source.md#what-the-owner-sets-up).
 
 ## Native folders and Ratatoskr collections
 
@@ -207,9 +224,8 @@ fact to delete or tombstone its analysis, embedding, and search projection. Norm
 observations and delayed Knowledge completions cannot reactivate a removed source.
 
 What runs today is the outbox relay (it delivers the stored facts to JetStream), the explicit
-capture lane and the extractor-report consumer. This compliance and bookmark lane is dormant: no
-service path syncs bookmarks, so there are no account sources to revalidate, and nothing calls
-`ComplianceRevalidationService`. The service therefore never produces a removal from this lane; a
+capture lane and the extractor-report consumer. The compliance lane is dormant: nothing calls
+`ComplianceRevalidationService`, also not for the account sources that `ratatoskr-x-bookmarks` stores. The service therefore never produces a removal from this lane; a
 future runtime scheduler must call it periodically. The explicit lane has its own, narrower removal
 rule: a re-capture that finds the post deleted removes the owner's explicit source (see
 "Explicit browser capture"). Retention of normalized or raw provider bytes remains governed by
@@ -361,9 +377,10 @@ Every sync run records mode, pages, cursors, request budget, completeness, warni
 
 1. Define account, credential, post, bookmark, folder, and snapshot schemas. *(done)*
 2. Implement OAuth PKCE and encrypted refresh-token storage. *(done)*
-3. Implement read-only bookmark pagination and post normalization. *(library services done)*
-4. Add periodic complete snapshots and removal reconciliation. *(library services done; no
+3. Implement read-only bookmark pagination and post normalization. *(done as a command; no
    scheduler)*
+4. Add periodic complete snapshots and removal reconciliation. *(library services done; the official
+   list cannot prove a removal)*
 5. Add native folder synchronization. *(library services done; no scheduler)*
 6. Publish normalized social-source events. *(done)*
 7. Delegate linked articles to Extractor. *(durable request/result linkage done)*
@@ -386,8 +403,8 @@ Plan items 1–9 in `docs/IMPLEMENTATION_PLAN.md` have durable application behav
 For item 8, this means revision-deduplicated SocialSource requests, exact Knowledge completion
 linkage, the revalidation ledger, and replay-safe takedown outbox state. It does not mean live
 periodic execution of the compliance service: that requires a runtime scheduler and an
-official-provider compliance adapter, and no service path syncs bookmarks yet. The outbox relay and
-the explicit capture lane do run.
+official-provider compliance adapter. Bookmarks are read only by the command
+`ratatoskr-x-bookmarks`. The outbox relay and the explicit capture lane do run.
 
 For item 9, write-back is a callable library service with an official adapter, and no HTTP, message or
 UI surface invokes it.
