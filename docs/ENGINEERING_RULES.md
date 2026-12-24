@@ -95,19 +95,6 @@ Current behaviour: [`bookmark-writeback`](specs/bookmark-writeback.md).
 
 Current behaviour: [`compliance-revalidation`](specs/compliance-revalidation.md).
 
-## Legacy import
-
-- Mark the acquisition as a legacy import, and keep the original IDs, timestamps, categories and raw
-  row evidence where that is safe.
-- A legacy category is not a native X folder.
-- Deduplicate against provider post IDs and canonical URLs with a documented precedence.
-- Run a successful full API snapshot before any authoritative removal.
-- Report counts, conflicts and unmapped records. Keep the import idempotent and restartable.
-
-Current behaviour:
-[`legacy-field-theory-transition`](specs/legacy-field-theory-transition.md). The
-operator procedure is [`cutover/field-theory.md`](cutover/field-theory.md).
-
 ## Persistence and events
 
 - `schema.sql` is the only schema definition. Unique constraints enforce account and provider object

@@ -10,4 +10,3 @@ Initial backlog:
 - ADR-0004: Rate-limit and credit budget policy.
 - ADR-0005: Provider compliance/tombstone behavior.
 - ADR-0006: Linked article and Knowledge delegation.
-- ADR-0007: Field Theory legacy mapping and cutover.

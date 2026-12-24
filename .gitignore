@@ -8,7 +8,7 @@ target/
 *.pem
 *.key
 
-# Local scratch: personal bookmark exports and legacy Field Theory databases
+# Local scratch: personal bookmark exports
 # (fixtures/ is tracked, see docs/ARCHITECTURE.md)
 /local/
 *.sqlite

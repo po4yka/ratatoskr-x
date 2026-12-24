@@ -17,8 +17,7 @@ It owns:
 - incremental observations and full authoritative snapshots;
 - upstream availability/compliance state;
 - optional bookmark write-back under separate consent;
-- rate-limit and usage budgets;
-- migration from the legacy Field Theory import.
+- rate-limit and usage budgets.
 
 It does not scrape the X website, store browser cookies, extract linked articles, or own LLM analysis.
 
@@ -67,7 +66,6 @@ ratatoskr-x/
 │   ├── persistence/
 │   ├── eventing/
 │   ├── telemetry/
-│   ├── legacy-import/
 │   └── test-support/
 ├── services/
 │   └── x/
@@ -100,7 +98,6 @@ x_archive.sync_checkpoints
 x_archive.rate_limit_state
 x_archive.tombstones
 x_archive.compliance_checks
-x_archive.legacy_imports
 x_archive.outbox
 x_archive.inbox
 ```
@@ -259,8 +256,6 @@ X bookmarks obtained through the official authenticated endpoint use:
 saved_authority = AuthoritativePlatformState
 acquisition = OfficialApi
 ```
-
-Legacy imports retain `LegacyObservation` authority until reconciled with a full official snapshot.
 
 ## 8. Synchronization architecture
 
@@ -453,7 +448,6 @@ x.bookmark.add_requested.v1
 x.bookmark.remove_requested.v1
 x.folders.snapshot_requested.v1
 x.compliance.revalidate_requested.v1
-x.legacy_import_requested.v1
 ```
 
 ### 14.2. Events emitted
@@ -590,8 +584,7 @@ Raw post text and user handles are not metric labels. Traces use internal IDs an
 - ingest bookmarks and folders;
 - normalize post and linked article separately;
 - index in Knowledge;
-- show operation progress through Platform/Telegram;
-- import legacy Field Theory data and reconcile with official snapshot.
+- show operation progress through Platform/Telegram.
 
 ## 20. Deployment architecture
 
@@ -603,7 +596,6 @@ bookmark snapshot consumers
 folder consumers
 mutation consumers
 compliance consumers
-legacy import worker
 ```
 
 Each role has bounded concurrency and allowlisted NATS subjects.
@@ -631,29 +623,7 @@ Dependencies:
 
 The service requires no browser, Git CLI, or direct Knowledge database access.
 
-## 21. Legacy Field Theory migration
-
-Migration preserves provenance:
-
-```text
-legacy rows
--> acquisition = LegacyImport
--> saved_authority = LegacyObservation
--> original category retained as legacy metadata/local tag candidate
-```
-
-Process:
-
-1. Import legacy posts/bookmarks with source database watermark.
-2. Preserve original IDs, timestamps, categories, and raw rows.
-3. Deduplicate by provider post ID where available.
-4. Run official read-only snapshots in shadow mode.
-5. Reconcile official bookmarks and folders.
-6. Keep Field Theory categories distinct from native X folders.
-7. Switch new ingestion to official API.
-8. Retain legacy provenance for records not confirmed by API.
-
-## 22. Architectural invariants
+## 21. Architectural invariants
 
 1. X official API is authoritative for current bookmark state.
 2. Posts and bookmarks are separate entities.
@@ -669,9 +639,8 @@ Process:
 12. No website-session automation is used.
 13. Provider availability/compliance state is explicit.
 14. Delivery is at-least-once and handlers are idempotent.
-15. Legacy imports retain non-authoritative provenance until reconciled.
 
-## 23. Evolution
+## 22. Evolution
 
 Initial milestones:
 
@@ -683,7 +652,6 @@ Initial milestones:
 6. Knowledge and Platform integration.
 7. Separate write consent and bookmark mutations.
 8. Availability/compliance revalidation.
-9. Field Theory import and reconciliation.
-10. Production rate-limit/cost budgets and operational runbooks.
+9. Production rate-limit/cost budgets and operational runbooks.
 
 Changes to bookmark authority, provider-session policy, or credential ownership require ADRs and coordinated workspace changesets.

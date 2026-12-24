@@ -2,7 +2,7 @@
 
 ## Inbound
 
-OAuth connect/callback/refresh/revoke, bookmark sync/full snapshot, folder sync, bookmark add/remove, compliance revalidation, legacy import, and operation commands.
+OAuth connect/callback/refresh/revoke, bookmark sync/full snapshot, folder sync, bookmark add/remove, compliance revalidation, and operation commands.
 
 ## Outbound
 

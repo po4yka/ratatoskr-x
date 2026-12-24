@@ -10,10 +10,7 @@
 
 use x_persistence::database::Database;
 
-#[path = "schema/legacy_transition.rs"]
-mod legacy_transition;
-
-/// The forty-one tables the owned schema must contain, no more and no fewer.
+/// The thirty-seven tables the owned schema must contain, no more and no fewer.
 const OWNED_TABLES: &[&str] = &[
     "accounts",
     "api_budget_windows",
@@ -37,10 +34,6 @@ const OWNED_TABLES: &[&str] = &[
     "folder_membership_snapshot_authority",
     "inbox_events",
     "knowledge_analysis_links",
-    "legacy_import_items",
-    "legacy_import_runs",
-    "legacy_shadow_reports",
-    "legacy_transition_approvals",
     "media",
     "oauth_intents",
     "outbox_events",
@@ -328,6 +321,45 @@ async fn posts_carry_conversation_counts_and_parser_columns() {
     assert!(
         missing.is_empty(),
         "posts must carry conversation, count, and parser columns; missing {missing:?}"
+    );
+}
+
+#[tokio::test]
+async fn every_post_has_an_author_and_no_import_provenance() {
+    let (url, name, admin) = create_disposable_database().await;
+    let database = Database::connect(&url, 2)
+        .await
+        .expect("a pooled connection");
+    database.apply_schema().await.expect("the schema applies");
+
+    let author_is_nullable: String = sqlx::query_scalar(
+        "select is_nullable from information_schema.columns \
+         where table_schema = 'x_archive' and table_name = 'posts' \
+           and column_name = 'author_user_id'",
+    )
+    .fetch_one(database.pool())
+    .await
+    .expect("the posts author column is present");
+    let has_provenance: bool = sqlx::query_scalar(
+        "select exists (select 1 from information_schema.columns \
+         where table_schema = 'x_archive' and table_name = 'posts' \
+           and column_name = 'normalization_provenance')",
+    )
+    .fetch_one(database.pool())
+    .await
+    .expect("the posts column catalog is readable");
+
+    database.pool().close().await;
+    drop_disposable_database(&name, &admin).await;
+    admin.close().await;
+
+    assert_eq!(
+        author_is_nullable, "NO",
+        "the official API names the author of every post"
+    );
+    assert!(
+        !has_provenance,
+        "the official API is the only source of a post, so no column names another"
     );
 }
 

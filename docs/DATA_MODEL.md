@@ -16,7 +16,7 @@
   `(social_source_id, content_digest)` linkage only. Knowledge owns analyses, embeddings, search
   documents, and its private run identifiers.
 - append-only `compliance_revalidation_ledger`, singleton source-scoped `tombstones`, write audits,
-  legacy mappings, outbox/inbox.
+  outbox/inbox.
 
 ## Constraints
 

@@ -23,7 +23,6 @@ that the tables must keep.
 | write-back | `bookmark_write_authorizations`, `bookmark_write_consents`, `bookmark_write_operations`, `bookmark_write_audit_events` |
 | sources | `social_sources`, `social_source_revisions`, `explicit_captures`, `explicit_sources`, `knowledge_analysis_links`, `article_captures`, `post_article_links` |
 | compliance | `compliance_revalidation_ledger`, `tombstones` |
-| legacy | `legacy_import_runs`, `legacy_import_items`, `legacy_shadow_reports`, `legacy_transition_approvals` |
 | messaging | `outbox_events`, `inbox_events` |
 
 ## Accounts and OAuth
@@ -37,6 +36,7 @@ that the tables must keep.
 ## Posts and media
 
 - Provider ids are unique for accounts, users and posts, and for media within a post.
+- Every post has an author row. The official API is the only source of a post.
 - `users`, `posts`, `post_relations` and `media` each carry a parser version that cannot be null.
 - A post has a conversation id that can be null, public counts as nullable `bigint`, and the array of links that the
   provider expanded. A null count means that the provider stated none.
@@ -71,11 +71,6 @@ that the tables must keep.
 - An article capture is unique for an account and a canonical link. It holds the operation and correlation, the state
   `requested`, `completed` or `failed`, and an optional document id and Document IR BlobRef. Several posts can refer to it.
 - Ledger rows and tombstones belong to an account and a source. They hold no credential and no provider content.
-
-## Legacy evidence
-
-Legacy rows keep digests, versions, counts, identity results and the owner approval for one account. They have no column for
-a credential, a post text, a handle, a raw URL or a source path.
 
 ## Outbox
 

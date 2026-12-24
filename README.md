@@ -2,7 +2,7 @@
 
 `ratatoskr-x` is the X account and bookmark archive bounded context for Ratatoskr. It authenticates a user through the official X OAuth flow, synchronizes bookmarks and bookmark folders, preserves normalized post content and media metadata, and publishes authoritative social-source events for indexing and analysis.
 
-> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. The Field Theory import, shadow comparison and checklist run through the operator CLI `ratatoskr-x-transition`. The running service calls none of the OAuth connection, bookmark and folder sync, write-back, Knowledge completion consumption or compliance services yet, and the compliance adapter does not exist, so none of them is a live deployment claim.
+> **Status:** the service scaffold, official OAuth connection, bookmark add/remove write-back library service and official HTTP adapter, post normalization, complete and frequent bookmark scans, native-folder authority, the owner-scoped explicit browser-capture lane (queued intake, public app-only resolution with bounded retry, exactly-once reports), complete-envelope outbox facts relayed to JetStream, linked-article report consumption, Knowledge completion linkage, and the due-driven compliance/takedown application service are implemented. Knowledge owns analysis, embeddings, and search documents; X stores only exact `(social_source_id, content_digest)` completion linkage. The running service calls none of the OAuth connection, bookmark and folder sync, write-back, Knowledge completion consumption or compliance services yet, and the compliance adapter does not exist, so none of them is a live deployment claim.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -30,8 +30,7 @@ This service owns:
 - full bookmark snapshots and observed removals;
 - provider rate-limit and cost budgets;
 - optional bookmark write-back under separate consent;
-- compliance revalidation and tombstones;
-- migration from the legacy Field Theory bookmark pipeline.
+- compliance revalidation and tombstones.
 
 It does not fetch linked articles, run LLM analyses, or own general Ratatoskr collections. Linked public URLs are delegated to `ratatoskr-extractor`; normalized source material is interpreted by `ratatoskr-knowledge`.
 
@@ -73,10 +72,6 @@ sync_runs
 snapshots
 snapshot_bookmark_items
 bookmark_snapshot_authority
-legacy_import_runs
-legacy_import_items
-legacy_shadow_reports
-legacy_transition_approvals
 snapshot_folder_membership_items
 folder_membership_snapshot_authority
 folder_membership_observations
@@ -323,25 +318,6 @@ Platform pre-provisions the fixed `ratatoskr_x_browser_capture` pull durable. X 
 
 The operator listener (`/health/live`, `/health/ready`, `/metrics`, `/version`) defaults to `127.0.0.1:9087`, a host-only allocation; port `8080` belongs to the Edge public API.
 
-## Legacy migration
-
-The legacy Field Theory system reads a SQLite database and Markdown library without authenticating to X. Migration treats those records as historical observations:
-
-```text
-acquisition = LegacyImport
-saved_authority = LegacyObservation
-```
-
-Field Theory categories become local tags or migration metadata, not native X folders. The migration process:
-
-1. imports legacy rows and preserves external IDs;
-2. deduplicates by canonical post identity or URL;
-3. records provenance and original category;
-4. runs the official connector in shadow mode;
-5. performs the first complete authoritative snapshot;
-6. reconciles overlaps without erasing legacy evidence;
-7. retires the SQLite dependency after validation.
-
 ## Security invariants
 
 1. X tokens remain inside this service.
@@ -380,7 +356,6 @@ Every sync run records mode, pages, cursors, request budget, completeness, warni
 - Treating local collections as X folders.
 - Automatic write access during initial connection.
 - Inferring exact save/removal times unavailable from the provider.
-- Keeping the legacy Field Theory database as a permanent runtime dependency.
 
 ## Initial milestones
 
@@ -396,7 +371,6 @@ Every sync run records mode, pages, cursors, request budget, completeness, warni
    runtime scheduling and completion consumption pending)*
 9. Add separately consented idempotent bookmark write-back. *(library service done; no external
    caller)*
-10. Import Field Theory data and run shadow comparison. *(operator CLI done; no cutover)*
 
 ## Workspace integration
 
@@ -416,6 +390,4 @@ official-provider compliance adapter, and no service path syncs bookmarks yet. T
 the explicit capture lane do run.
 
 For item 9, write-back is a callable library service with an official adapter, and no HTTP, message or
-UI surface invokes it. For item 10, the operator CLI `ratatoskr-x-transition` imports Field Theory
-evidence, compares it with a complete official snapshot and records the owner's approval. The cutover
-itself remains planned and needs a workspace changeset; see `docs/cutover/field-theory.md`.
+UI surface invokes it.
