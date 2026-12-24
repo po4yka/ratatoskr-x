@@ -93,8 +93,8 @@ async fn uncertain_result_is_not_retried_and_only_complete_snapshot_reconciles_i
         .await
         .expect("the interrupted snapshot is a resumable outcome");
     let partial_run_id = match partial_outcome {
-        SnapshotOutcome::Incomplete { run_id } => Some(run_id),
-        SnapshotOutcome::Completed { .. } => None,
+        SnapshotOutcome::Incomplete { run_id, .. } => Some(run_id),
+        _ => None,
     };
     let operation_after_partial: Option<OperationEvidence> = sqlx::query_as(
         "select id, status, outcome, provider_request_id \
@@ -127,7 +127,7 @@ async fn uncertain_result_is_not_retried_and_only_complete_snapshot_reconciles_i
     };
     let completed_snapshot_id = match completed {
         SnapshotOutcome::Completed { snapshot_id, .. } => Some(snapshot_id),
-        SnapshotOutcome::Incomplete { .. } => None,
+        _ => None,
     };
     let operation_after_complete: Option<OperationEvidence> = sqlx::query_as(
         "select id, status, outcome, provider_request_id \

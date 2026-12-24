@@ -24,11 +24,12 @@ ratatoskr-x-normalize.workspace     = true
 ratatoskr-x-oauth.workspace         = true
 ratatoskr-x-persistence.workspace   = true
 reqwest.workspace                   = true
+serde.workspace                     = true
 serde_json.workspace                = true
 sha2.workspace                      = true
 sqlx.workspace                      = true
 thiserror.workspace                 = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 tracing.workspace                   = true
 uuid.workspace                      = true
 
@@ -47,6 +48,7 @@ test-support = ["dep:rcgen", "dep:tokio-rustls", "tokio/io-util", "tokio/net", "
 
 [dev-dependencies]
 metrics-exporter-prometheus.workspace = true
+ratatoskr-x-core.workspace = true
 ratatoskr-x-persistence = { workspace = true, features = ["test-support"] }
 ratatoskr-x-sync = { workspace = true, features = ["test-support"] }
 wiremock.workspace = true

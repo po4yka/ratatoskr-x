@@ -36,6 +36,7 @@ pub(crate) async fn project_confirmed_bookmark(
                  values ($1, $2, $3, $3, null, null, $4, $3, null) \
                  on conflict (account_id, post_id) do update set \
                    last_observed_saved_at = excluded.last_observed_saved_at, \
+                   scan_settled = bookmarks.scan_settled and bookmarks.observed_removed_at is null, \
                    observed_removed_at = null, observed_removed_snapshot_id = null, \
                    last_write_operation_id = excluded.last_write_operation_id, \
                    last_write_observed_at = excluded.last_write_observed_at, \

@@ -2,7 +2,7 @@
 
 How a Ratatoskr user connects an X account with the OAuth 2.0 authorization code flow and PKCE, how the tokens
 are stored, refreshed and revoked, and how the separate permission to change bookmarks is granted. The library
-implements this; the service has no route for it yet.
+implements this. The service has no route for it yet; `ratatoskr-x-bookmarks` uses only the refresh.
 
 ## Configuration
 

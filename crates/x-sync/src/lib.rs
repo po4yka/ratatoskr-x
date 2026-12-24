@@ -6,6 +6,10 @@ mod envelopes;
 mod folders;
 mod incremental;
 mod knowledge;
+mod listing;
+mod official_bookmarks;
+mod pages;
+mod persist;
 mod public_capture;
 mod public_post;
 mod social_sources;
@@ -31,6 +35,8 @@ pub use public_post::{
     PublicPostResolver,
 };
 
+pub use listing::{RunTotals, run_totals};
+
 pub use folders::{
     FolderCapability, FolderMembershipPage, FolderMembershipPageSource,
     FolderMembershipSourceError, FolderSnapshotOutcome, FolderSnapshotService, NativeFolder,
@@ -41,6 +47,11 @@ pub use incremental::{
 pub use knowledge::{
     KnowledgeAnalysisAdmission, KnowledgeAnalysisService, KnowledgeIntegrationError,
 };
+pub use official_bookmarks::{
+    BookmarkSourceConfigError, OfficialBookmarkAccess, OfficialBookmarkSettings,
+    OfficialBookmarkSource,
+};
+pub use pages::{BookmarkPage, BookmarkPageSource, BookmarkSourceError, StopReason};
 pub use writeback::{
     BookmarkAction, BookmarkAdmissionRefusal, BookmarkDryRunOutcome, BookmarkDryRunResult,
     BookmarkMutationProvider, BookmarkProviderError, BookmarkProviderEvidence,
@@ -49,54 +60,18 @@ pub use writeback::{
     OfficialBookmarkProvider,
 };
 
-use std::collections::HashMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use sqlx::types::Uuid;
 
 use x_budget::gate::{BudgetError, BudgetGate, Clock};
-use x_normalize::dto::Envelope;
-use x_normalize::normalize::normalize;
-use x_normalize::records::{Availability, Relation};
 use x_persistence::database::Database;
+use x_persistence::sync_lock::AccountSyncLock;
 
-/// One page returned by the supported official-provider bookmark endpoint.
-#[derive(Debug, Clone)]
-pub struct BookmarkPage {
-    envelope: Envelope,
-    next_token: Option<String>,
-}
+use incremental::statistic;
 
-impl BookmarkPage {
-    /// Builds one provider page from its official API envelope and opaque continuation token.
-    #[must_use]
-    pub fn new(envelope: Envelope, next_token: Option<String>) -> Self {
-        Self {
-            envelope,
-            next_token,
-        }
-    }
-}
-
-/// A bounded source of official API bookmark pages.
-pub trait BookmarkPageSource: Send + Sync {
-    /// Fetches the page named by `continuation`, which must be passed through unchanged.
-    fn fetch_page<'a>(
-        &'a self,
-        continuation: Option<&'a str>,
-    ) -> Pin<Box<dyn Future<Output = Result<BookmarkPage, BookmarkSourceError>> + Send + 'a>>;
-}
-
-/// A non-sensitive source failure that leaves the snapshot resumable.
-#[derive(Debug, thiserror::Error)]
-pub enum BookmarkSourceError {
-    /// The provider did not return the requested page.
-    #[error("the bookmark provider did not return a page")]
-    Unavailable,
-}
+pub(crate) use persist::{persist_media, persist_posts, persist_relations, persist_users};
 
 /// The terminal result of one snapshot attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +80,16 @@ pub enum SnapshotOutcome {
     Incomplete {
         /// The run to resume with the saved checkpoint.
         run_id: Uuid,
+        /// Why it stopped.
+        reason: StopReason,
+    },
+    /// The source listed all that it lists, which does not prove that nothing else is bookmarked.
+    /// The observed bookmarks are stored, no bookmark is removed, and the authority is unchanged.
+    Listed {
+        /// The finished run.
+        run_id: Uuid,
+        /// Active bookmarks of the archive that the pass did not see.
+        not_seen: i64,
     },
     /// A complete snapshot atomically became current account authority.
     Completed {
@@ -122,6 +107,15 @@ pub enum SnapshotError {
     /// The source run is not resumable for the supplied account.
     #[error("the requested bookmark snapshot run is unavailable")]
     RunUnavailable,
+    /// Another pass of the same account runs now.
+    #[error("another bookmark pass of this account is running")]
+    AlreadyRunning,
+    /// The bookmark source failed for a local reason.
+    #[error("the bookmark source failed locally")]
+    Source(#[source] Box<dyn std::error::Error + Send + Sync>),
+    /// The account lock could not be taken.
+    #[error(transparent)]
+    Persistence(#[from] x_persistence::error::PersistenceError),
     /// A durable budget operation failed unexpectedly.
     #[error(transparent)]
     Budget(#[from] BudgetError),
@@ -193,13 +187,40 @@ impl BookmarkSnapshotService {
     where
         S: BookmarkPageSource,
     {
+        exclusively(
+            &self.database,
+            account_id,
+            self.run_exclusively(account_id, source, resume_run_id),
+        )
+        .await
+    }
+
+    /// The newest full pass of the account that stopped with a checkpoint.
+    ///
+    /// # Errors
+    /// When the query fails.
+    pub async fn unfinished_run(&self, account_id: Uuid) -> Result<Option<Uuid>, SnapshotError> {
+        listing::unfinished_run(self.database.pool(), account_id).await
+    }
+
+    async fn run_exclusively<S>(
+        &self,
+        account_id: Uuid,
+        source: &S,
+        resume_run_id: Option<Uuid>,
+    ) -> Result<SnapshotOutcome, SnapshotError>
+    where
+        S: BookmarkPageSource,
+    {
         let mut run = self.load_or_create_run(account_id, resume_run_id).await?;
 
         loop {
             if let Err(error) = self.budget.reserve(account_id, 1).await {
-                if matches!(error, BudgetError::Exhausted { .. }) {
-                    self.mark_failed(run.id).await?;
-                    return Ok(SnapshotOutcome::Incomplete { run_id: run.id });
+                if let BudgetError::Exhausted { reset_at } = error {
+                    let reason = StopReason::BudgetExhausted {
+                        resets_at: reset_at,
+                    };
+                    return self.stop_run(run.id, reason).await;
                 }
                 self.mark_failed(run.id).await?;
                 return Err(SnapshotError::Budget(error));
@@ -207,17 +228,33 @@ impl BookmarkSnapshotService {
 
             let page = match source.fetch_page(run.checkpoint.as_deref()).await {
                 Ok(page) => page,
-                Err(BookmarkSourceError::Unavailable) => {
-                    self.mark_failed(run.id).await?;
-                    return Ok(SnapshotOutcome::Incomplete { run_id: run.id });
-                }
+                Err(error) => match StopReason::try_from(error) {
+                    Ok(reason) => return self.stop_run(run.id, reason).await,
+                    Err(error) => {
+                        self.mark_failed(run.id).await?;
+                        return Err(error);
+                    }
+                },
             };
             let next_token = page.next_token.clone();
             let observation_time = observed_at(self.clock.as_ref());
 
-            if let Err(error) = self.stage_page(&run, page, observation_time).await {
-                self.mark_failed(run.id).await?;
-                return Err(error);
+            let list_end_is_proof = source.proves_list_end();
+            let not_seen = match self
+                .stage_page(&run, page, observation_time, list_end_is_proof)
+                .await
+            {
+                Ok(not_seen) => not_seen,
+                Err(error) => {
+                    self.mark_failed(run.id).await?;
+                    return Err(error);
+                }
+            };
+            if let Some(not_seen) = not_seen {
+                return Ok(SnapshotOutcome::Listed {
+                    run_id: run.id,
+                    not_seen,
+                });
             }
             run.checkpoint = next_token;
 
@@ -291,7 +328,8 @@ impl BookmarkSnapshotService {
             return Err(SnapshotError::RunUnavailable);
         };
         sqlx::query(
-            "update x_archive.sync_runs set state = 'running', finished_at = null where id = $1",
+            "update x_archive.sync_runs set state = 'running', finished_at = null, \
+             stop_reason = null where id = $1",
         )
         .bind(run_id)
         .execute(self.database.pool())
@@ -306,15 +344,17 @@ impl BookmarkSnapshotService {
         })
     }
 
+    /// Stores one page. The last page of a list that is no proof also finishes its run in the same
+    /// transaction, and the count of bookmarks that the pass did not see is returned.
     async fn stage_page(
         &self,
         run: &Run,
         page: BookmarkPage,
         observed_at: DateTime<Utc>,
-    ) -> Result<(), SnapshotError> {
-        let normalized = normalize(&page.envelope)?;
-        let item_count = i32::try_from(normalized.posts().len())
-            .map_err(|_| SnapshotError::StatisticsOverflow)?;
+        list_end_is_proof: bool,
+    ) -> Result<Option<i64>, SnapshotError> {
+        let normalized = page.normalize(!list_end_is_proof)?;
+        let item_count = statistic(normalized.posts().len())?;
         let mut transaction = self
             .database
             .pool()
@@ -325,7 +365,7 @@ impl BookmarkSnapshotService {
         let posts = persist_posts(&mut transaction, normalized.posts(), &users).await?;
         persist_relations(&mut transaction, normalized.relations(), &posts).await?;
         persist_media(&mut transaction, normalized.media(), &posts).await?;
-        social_sources::publish_bookmark_sources(
+        let unpublished = social_sources::publish_bookmark_sources(
             &mut transaction,
             run.account_id,
             posts.values().copied(),
@@ -347,16 +387,49 @@ impl BookmarkSnapshotService {
         }
         sqlx::query(
             "update x_archive.sync_runs set checkpoint = $2, pages_fetched = pages_fetched + 1, \
-             items_observed = items_observed + $3 where id = $1 and state = 'running'",
+             items_observed = items_observed + $3, skipped_count = skipped_count + $4 \
+             where id = $1 and state = 'running'",
         )
         .bind(run.id)
         .bind(&page.next_token)
         .bind(item_count)
+        .bind(statistic(page.skipped + unpublished)?)
         .execute(&mut *transaction)
         .await
         .map_err(SnapshotError::Query)?;
+        let mut not_seen = None;
+        if !list_end_is_proof {
+            // The page is paid for, so its bookmarks are visible before the pass ends.
+            incremental::upsert_observed_bookmarks(
+                &mut transaction,
+                run.account_id,
+                None,
+                posts.values().copied(),
+                observed_at,
+            )
+            .await?;
+            if page.next_token.is_none() {
+                not_seen = Some(listing::finish(&mut transaction, run, observed_at).await?);
+            }
+        }
         transaction.commit().await.map_err(SnapshotError::Query)?;
-        Ok(())
+        Ok(not_seen)
+    }
+
+    async fn stop_run(
+        &self,
+        run_id: Uuid,
+        reason: StopReason,
+    ) -> Result<SnapshotOutcome, SnapshotError> {
+        let mut connection = self
+            .database
+            .pool()
+            .acquire()
+            .await
+            .map_err(SnapshotError::Query)?;
+        let stopped_at = observed_at(self.clock.as_ref());
+        incremental::record_stop(&mut connection, run_id, reason, stopped_at).await?;
+        Ok(SnapshotOutcome::Incomplete { run_id, reason })
     }
 
     async fn mark_failed(&self, run_id: Uuid) -> Result<(), SnapshotError> {
@@ -385,15 +458,7 @@ impl BookmarkSnapshotService {
         reconcile_uncertain_bookmark_writes(&mut transaction, account_id, run, completed_at)
             .await?;
         record_completion(&mut transaction, run, completed_at, statistics).await?;
-        sqlx::query(
-            "update x_archive.bookmark_incremental_state set requires_full_snapshot = false, \
-             last_outcome = 'idle', updated_at = $2 where account_id = $1",
-        )
-        .bind(account_id)
-        .bind(completed_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
+        listing::settle_items(&mut transaction, run, completed_at).await?;
         replace_authority(&mut transaction, account_id, run.snapshot_id, completed_at).await?;
         transaction.commit().await.map_err(SnapshotError::Query)?;
         Ok(())
@@ -498,7 +563,8 @@ async fn upsert_active_bookmarks(
          from x_archive.snapshot_bookmark_items item where item.snapshot_id = $2 \
          on conflict (account_id, post_id) do update set \
          last_observed_saved_at = excluded.last_observed_saved_at, observed_removed_at = null, \
-         observed_removed_snapshot_id = null, last_incremental_run_id = null",
+         observed_removed_snapshot_id = null, last_incremental_run_id = null, \
+         scan_settled = bookmarks.scan_settled and bookmarks.observed_removed_at is null",
     )
     .bind(account_id)
     .bind(snapshot_id)
@@ -671,157 +737,19 @@ async fn replace_authority(
     Ok(())
 }
 
-async fn persist_users(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    users: &[x_normalize::records::NormalizedUser],
-) -> Result<HashMap<String, Uuid>, SnapshotError> {
-    let mut ids = HashMap::new();
-    for user in users {
-        let id: Uuid = sqlx::query_scalar(
-            "insert into x_archive.users (provider_id, username, display_name, parser_version) \
-             values ($1, $2, $3, $4) on conflict (provider_id) do update set \
-             username = excluded.username, display_name = excluded.display_name, \
-             parser_version = excluded.parser_version, updated_at = now() returning id",
-        )
-        .bind(&user.provider_id)
-        .bind(&user.username)
-        .bind(&user.display_name)
-        .bind(user.parser_version)
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
-        ids.insert(user.provider_id.clone(), id);
-    }
-    Ok(ids)
-}
-
-async fn persist_posts(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    posts: &[x_normalize::records::NormalizedPost],
-    users: &HashMap<String, Uuid>,
-) -> Result<HashMap<String, Uuid>, SnapshotError> {
-    let mut ids = HashMap::new();
-    for post in posts {
-        let author_id = users
-            .get(&post.author_provider_id)
-            .copied()
-            .ok_or(SnapshotError::PersistedAuthorMissing)?;
-        let id: Uuid = sqlx::query_scalar(
-            "insert into x_archive.posts (provider_id, author_user_id, text, long_text, language, \
-             published_at, edited_at, conversation_provider_id, like_count, retweet_count, \
-             reply_count, quote_count, bookmark_count, impression_count, parser_version, availability, expanded_urls) \
-             values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17::jsonb) \
-             on conflict (provider_id) do update set author_user_id = excluded.author_user_id, \
-             text = excluded.text, long_text = excluded.long_text, language = excluded.language, \
-             published_at = excluded.published_at, edited_at = excluded.edited_at, \
-             conversation_provider_id = excluded.conversation_provider_id, like_count = excluded.like_count, \
-             retweet_count = excluded.retweet_count, reply_count = excluded.reply_count, \
-             quote_count = excluded.quote_count, bookmark_count = excluded.bookmark_count, \
-             impression_count = excluded.impression_count, parser_version = excluded.parser_version, \
-             availability = excluded.availability, expanded_urls = excluded.expanded_urls, \
-             updated_at = now() returning id",
-        )
-        .bind(&post.provider_id)
-        .bind(author_id)
-        .bind(&post.text)
-        .bind(&post.long_text)
-        .bind(&post.language)
-        .bind(post.published_at)
-        .bind(post.edited_at)
-        .bind(&post.conversation_provider_id)
-        .bind(post.like_count)
-        .bind(post.retweet_count)
-        .bind(post.reply_count)
-        .bind(post.quote_count)
-        .bind(post.bookmark_count)
-        .bind(post.impression_count)
-        .bind(post.parser_version)
-        .bind(availability_name(post.availability))
-        .bind(serde_json::to_string(&post.expanded_urls).map_err(SnapshotError::Contract)?)
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
-        ids.insert(post.provider_id.clone(), id);
-    }
-    Ok(ids)
-}
-
-async fn persist_relations(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    relations: &[x_normalize::records::NormalizedRelation],
-    posts: &HashMap<String, Uuid>,
-) -> Result<(), SnapshotError> {
-    for relation in relations {
-        let post_id = posts
-            .get(&relation.post_provider_id)
-            .copied()
-            .ok_or(SnapshotError::PersistedAuthorMissing)?;
-        sqlx::query(
-            "insert into x_archive.post_relations (post_id, related_post_provider_id, relation, parser_version) \
-             values ($1, $2, $3, $4) on conflict (post_id, related_post_provider_id, relation) \
-             do update set parser_version = excluded.parser_version",
-        )
-        .bind(post_id)
-        .bind(&relation.related_post_provider_id)
-        .bind(relation_name(relation.relation))
-        .bind(relation.parser_version)
-        .execute(&mut **transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
-    }
-    Ok(())
-}
-
-async fn persist_media(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    media: &[x_normalize::records::NormalizedMedia],
-    posts: &HashMap<String, Uuid>,
-) -> Result<(), SnapshotError> {
-    for item in media {
-        let post_id = posts
-            .get(&item.post_provider_id)
-            .copied()
-            .ok_or(SnapshotError::PersistedAuthorMissing)?;
-        sqlx::query(
-            "insert into x_archive.media (post_id, provider_id, kind, metadata, blob_ref, parser_version) \
-             values ($1, $2, $3, $4::jsonb, $5, $6) on conflict (post_id, provider_id) do update \
-             set kind = excluded.kind, metadata = excluded.metadata, blob_ref = excluded.blob_ref, \
-             parser_version = excluded.parser_version",
-        )
-        .bind(post_id)
-        .bind(&item.provider_id)
-        .bind(item.kind.map(|kind| match kind {
-            x_normalize::records::MediaKind::Photo => "photo",
-            x_normalize::records::MediaKind::Video => "video",
-            x_normalize::records::MediaKind::AnimatedGif => "animated_gif",
-        }))
-        .bind(item.metadata.to_string())
-        .bind(&item.blob_ref)
-        .bind(item.parser_version)
-        .execute(&mut **transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
-    }
-    Ok(())
-}
-
-fn availability_name(availability: Availability) -> &'static str {
-    match availability {
-        Availability::Active => "active",
-        Availability::Deleted => "deleted",
-        Availability::Protected => "protected",
-        Availability::AuthorSuspended => "author_suspended",
-        Availability::Unavailable => "unavailable",
-        Availability::Unknown => "unknown",
-    }
-}
-
-fn relation_name(relation: Relation) -> &'static str {
-    match relation {
-        Relation::Reply => "reply",
-        Relation::Quote => "quote",
-        Relation::Repost => "repost",
-    }
+/// Runs `pass` while no other pass of the account runs in any process.
+pub(crate) async fn exclusively<T>(
+    database: &Database,
+    account_id: Uuid,
+    pass: impl Future<Output = Result<T, SnapshotError>>,
+) -> Result<T, SnapshotError> {
+    let Some(lock) = AccountSyncLock::try_acquire(database, account_id).await? else {
+        return Err(SnapshotError::AlreadyRunning);
+    };
+    let outcome = pass.await;
+    // The outcome is already stored. A lock that cannot be released ends with its connection.
+    let _ = lock.release().await;
+    outcome
 }
 
 /// Returns an observation timestamp through the service's injected clock.

@@ -80,21 +80,36 @@ impl Envelope {
                 member: "data",
             });
         }
-        for post in &self.data {
-            require_member(post.id.as_deref(), "post", "id")?;
-            require_member(post.text.as_deref(), "post", "text")?;
-            require_member(post.author_id.as_deref(), "post", "author_id")?;
-            let raw_timestamp = require_member(post.created_at.as_deref(), "post", "created_at")?;
-            let parsed = chrono::DateTime::parse_from_rfc3339(raw_timestamp);
-            if parsed.is_err() {
-                return Err(NormalizeError::InvalidMember {
-                    object: "post",
-                    member: "created_at",
-                });
-            }
-        }
-        Ok(())
+        self.data.iter().try_for_each(validate_post)
     }
+
+    /// Removes every post that normalization would refuse, and returns how many there were.
+    ///
+    /// Normalization refuses a whole envelope for one such post. A caller that paid for the answer,
+    /// and that draws no conclusion from an absent post, keeps the rest with this.
+    pub fn drop_unusable_posts(&mut self) -> usize {
+        let before = self.data.len();
+        let users = &self.includes.users;
+        self.data.retain(|post| {
+            validate_post(post).is_ok() && users.iter().any(|user| user.id == post.author_id)
+        });
+        before - self.data.len()
+    }
+}
+
+/// Checks the members of one post that the archive requires.
+fn validate_post(post: &PostObject) -> Result<(), NormalizeError> {
+    require_member(post.id.as_deref(), "post", "id")?;
+    require_member(post.text.as_deref(), "post", "text")?;
+    require_member(post.author_id.as_deref(), "post", "author_id")?;
+    let raw_timestamp = require_member(post.created_at.as_deref(), "post", "created_at")?;
+    if chrono::DateTime::parse_from_rfc3339(raw_timestamp).is_err() {
+        return Err(NormalizeError::InvalidMember {
+            object: "post",
+            member: "created_at",
+        });
+    }
+    Ok(())
 }
 
 /// Returns the member value or the typed absence refusal.

@@ -231,17 +231,21 @@ impl From<SourceRow> for LoadedSource {
 }
 
 /// Stores an account-scoped source revision and exactly one corresponding
-/// state-carried event when the normalized post materially changed.
+/// state-carried event when the normalized post materially changed. Returns how many posts the
+/// shared contract could not express; those have no source.
 pub(crate) async fn publish_bookmark_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
     post_ids: impl IntoIterator<Item = Uuid>,
     captured_at: DateTime<Utc>,
-) -> Result<(), SnapshotError> {
+) -> Result<usize, SnapshotError> {
+    let mut unpublished = 0;
     for post_id in post_ids {
-        publish_source(transaction, account_id, post_id, captured_at).await?;
+        if !publish_source(transaction, account_id, post_id, captured_at).await? {
+            unpublished += 1;
+        }
     }
-    Ok(())
+    Ok(unpublished)
 }
 
 async fn load_source(
@@ -273,7 +277,7 @@ async fn publish_source(
     account_id: Uuid,
     post_id: Uuid,
     captured_at: DateTime<Utc>,
-) -> Result<(), SnapshotError> {
+) -> Result<bool, SnapshotError> {
     let provenance = BOOKMARK_PROVENANCE;
     sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(format!("social_source:{account_id}:{post_id}"))
@@ -283,16 +287,22 @@ async fn publish_source(
 
     let loaded = load_source(transaction, account_id, post_id).await?;
     if loaded.removed_at.is_some() {
-        return Ok(());
+        return Ok(true);
     }
     let facts = loaded.facts();
     let digest = facts.digest(provenance)?;
     if loaded.digest_is_current(&digest) {
-        return Ok(());
+        return Ok(true);
     }
 
     let source_id = loaded.source_id.unwrap_or_else(Uuid::now_v7);
-    let snapshot = facts.snapshot(source_id, loaded.owner, &digest, captured_at, provenance)?;
+    let snapshot = match facts.snapshot(source_id, loaded.owner, &digest, captured_at, provenance) {
+        Ok(snapshot) => snapshot,
+        // One post that the contract cannot express must not stop the pass: each later pass would
+        // stop at the same post. No statement has run yet, so the source stays unpublished.
+        Err(SnapshotError::Contract(_)) => return Ok(false),
+        Err(error) => return Err(error),
+    };
     let fact = if loaded.source_id.is_some() {
         sqlx::query(
             "update x_archive.social_sources set current_content_digest = $2::jsonb, \
@@ -346,7 +356,7 @@ async fn publish_source(
         &loaded.expanded_urls,
     )
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 pub(crate) fn content_digest(semantic: &Value) -> Result<Value, SnapshotError> {

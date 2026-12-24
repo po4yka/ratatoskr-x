@@ -76,6 +76,16 @@ CREATE TABLE IF NOT EXISTS x_archive.api_budget_windows (
     PRIMARY KEY (account_id, budget_class, window_start)
 );
 
+-- What one UTC day may still cost at the provider, for the whole X app and not for one account: X
+-- bills the app. A row is charged with the worst case of a page before its request leaves, and
+-- corrected to what the answer held. A request without a readable answer keeps its worst case.
+CREATE TABLE IF NOT EXISTS x_archive.provider_spend_days (
+    day              date PRIMARY KEY,
+    posts_used       bigint NOT NULL DEFAULT 0 CHECK (posts_used >= 0),
+    cost_microusd    bigint NOT NULL DEFAULT 0 CHECK (cost_microusd >= 0),
+    updated_at       timestamptz NOT NULL DEFAULT now()
+);
+
 -- OAuth permission and per-action user consent are separate gates. This row records only the
 -- separately granted provider scope state; the encrypted token remains in credentials.
 CREATE TABLE IF NOT EXISTS x_archive.bookmark_write_authorizations (
@@ -228,6 +238,9 @@ CREATE TABLE IF NOT EXISTS x_archive.bookmarks (
     observed_removed_write_operation_id uuid
         REFERENCES x_archive.bookmark_write_operations (id),
     last_incremental_run_id uuid,
+    -- True once the pass that stored this bookmark finished. An incremental scan stops only at such a
+    -- bookmark: below one that an interrupted scan stored there can still be unread bookmarks.
+    scan_settled          boolean NOT NULL DEFAULT false,
     UNIQUE (account_id, post_id)
 );
 
@@ -261,6 +274,13 @@ CREATE TABLE IF NOT EXISTS x_archive.sync_runs (
     added_count integer NOT NULL DEFAULT 0 CHECK (added_count >= 0),
     retained_count integer NOT NULL DEFAULT 0 CHECK (retained_count >= 0),
     removed_count integer NOT NULL DEFAULT 0 CHECK (removed_count >= 0),
+    -- Posts that X returned and billed, but that could not be stored or published.
+    skipped_count integer NOT NULL DEFAULT 0 CHECK (skipped_count >= 0),
+    -- Why an unfinished run stopped. Null while it runs, after it finished, and after a local failure.
+    stop_reason text
+        CHECK (stop_reason IN ('request_cap', 'budget_exhausted', 'daily_limit', 'rate_limited',
+                               'credits_exhausted', 'grant_revoked', 'permission_refused',
+                               'client_rejected', 'continuation_rejected', 'provider_unavailable')),
     started_at timestamptz NOT NULL DEFAULT now(),
     finished_at timestamptz
 );
@@ -354,17 +374,16 @@ BEGIN
     END IF;
 END $$;
 
--- Head scans are observation-only. Their watermark is a provider post identity,
--- not an invented bookmark timestamp, and a detected gap requires the next run
--- to use complete-snapshot authority.
+-- Head scans are observation-only. They stop at a bookmark with `scan_settled`, not at an invented
+-- bookmark time, and a detected gap requires a full pass next.
 CREATE TABLE IF NOT EXISTS x_archive.bookmark_incremental_state (
     account_id                  uuid PRIMARY KEY REFERENCES x_archive.accounts (id),
-    watermark_provider_post_id  text,
     requires_full_snapshot      boolean NOT NULL DEFAULT false,
     last_outcome                text NOT NULL DEFAULT 'idle'
-        CHECK (last_outcome IN ('idle', 'completed', 'gap', 'budget_exhausted',
-                                'provider_unavailable', 'request_cap',
-                                'full_snapshot_required')),
+        CHECK (last_outcome IN ('idle', 'completed', 'gap', 'request_cap', 'budget_exhausted',
+                                'daily_limit', 'rate_limited', 'credits_exhausted',
+                                'grant_revoked', 'permission_refused', 'client_rejected',
+                                'continuation_rejected', 'provider_unavailable', 'full_snapshot_required')),
     last_incremental_run_id     uuid REFERENCES x_archive.sync_runs (id),
     updated_at                  timestamptz NOT NULL DEFAULT now()
 );
@@ -393,6 +412,7 @@ BEGIN
     END IF;
 END $$;
 
+-- The rate limit of the bookmark list as the last answer of X stated it.
 CREATE TABLE IF NOT EXISTS x_archive.rate_limit_state (
     account_id uuid PRIMARY KEY REFERENCES x_archive.accounts (id),
     remaining  integer,

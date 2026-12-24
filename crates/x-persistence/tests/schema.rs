@@ -10,7 +10,7 @@
 
 use x_persistence::database::Database;
 
-/// The thirty-seven tables the owned schema must contain, no more and no fewer.
+/// The thirty-eight tables the owned schema must contain, no more and no fewer.
 const OWNED_TABLES: &[&str] = &[
     "accounts",
     "api_budget_windows",
@@ -40,6 +40,7 @@ const OWNED_TABLES: &[&str] = &[
     "post_article_links",
     "post_relations",
     "posts",
+    "provider_spend_days",
     "rate_limit_state",
     "snapshot_bookmark_items",
     "snapshot_folder_membership_items",
@@ -688,7 +689,7 @@ async fn bookmark_writeback_inventory_is_owned_scoped_and_secret_free() {
 }
 
 #[tokio::test]
-async fn incremental_scan_schema_carries_watermark_escalation_and_unique_repairs() {
+async fn incremental_scan_schema_carries_escalation_and_unique_repairs() {
     let (url, name, admin) = create_disposable_database().await;
     let database = Database::connect(&url, 2)
         .await
@@ -713,7 +714,6 @@ async fn incremental_scan_schema_carries_watermark_escalation_and_unique_repairs
         }
     }
     for column in [
-        "watermark_provider_post_id",
         "requires_full_snapshot",
         "last_outcome",
         "last_incremental_run_id",
