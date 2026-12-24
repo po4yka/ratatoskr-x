@@ -14,7 +14,5 @@
    service, separate OAuth and per-action consent, dry run, isolated budget, official adapter,
    uncertainty reconciliation, and append-only audit; external authenticated runtime/UI wiring is
    pending a workspace change)*
-10. Import Field Theory data, compare shadow snapshots, then cut over. *(implemented: import, shadow
-   comparison and owner approval in `ratatoskr-x-transition`; the cutover needs a workspace change)*
 
 Definition of Done: no false removals, read/write scopes secure, cost bounded, private content authorized, schema/events/tests and the planned workspace vertical slice pass. Deferred: DMs and broad account/social graph ingestion.

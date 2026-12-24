@@ -1576,7 +1576,6 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
- "cc",
  "pkg-config",
  "vcpkg",
 ]
@@ -2374,7 +2373,6 @@ version = "0.1.0"
 dependencies = [
  "async-nats",
  "axum",
- "chrono",
  "figment",
  "futures-util",
  "metrics",
@@ -2386,7 +2384,6 @@ dependencies = [
  "ratatoskr-x-capture",
  "ratatoskr-x-core",
  "ratatoskr-x-http",
- "ratatoskr-x-oauth",
  "ratatoskr-x-persistence",
  "ratatoskr-x-sync",
  "ratatoskr-x-telemetry",
@@ -2516,7 +2513,6 @@ dependencies = [
  "ratatoskr-x-sync",
  "rcgen",
  "reqwest",
- "serde",
  "serde_json",
  "sha2 0.11.3",
  "sqlx",

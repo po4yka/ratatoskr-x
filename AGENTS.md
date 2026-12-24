@@ -2,8 +2,8 @@
 
 This repository owns the X account and bookmark archive: OAuth, posts, bookmarks, bookmark folders,
 snapshots, explicit captures, budgets and upstream compliance state. It builds the service
-`ratatoskr-x` and the CLI `ratatoskr-x-transition`. `README.md` (Project status) and `DEVELOPMENT.md`
-say what runs today. A more specific `AGENTS.md` below this one may tighten these rules.
+`ratatoskr-x`. `README.md` (Project status) and `DEVELOPMENT.md` say what runs today. A more specific
+`AGENTS.md` below this one may tighten these rules.
 
 ## Working agreements
 
@@ -160,7 +160,6 @@ Platform sessions, Telegram interactions, local collections and tags, or another
 13. Reserve account budget before each sync, write or compliance call; the explicit lane has a retry
     limit instead. Save a pagination token only after its batch commits.
 14. Write only to `x_archive`, with no foreign key to another schema.
-15. A legacy import is an observation, never snapshot authority, and it does not delete its source.
 
 ## Where the detailed rules are
 
@@ -171,15 +170,14 @@ Platform sessions, Telegram interactions, local collections and tags, or another
 | Normalization, media or article links | [Posts and links](docs/ENGINEERING_RULES.md#posts-media-and-links) |
 | Bookmark write-back or takedowns | [Write-back](docs/ENGINEERING_RULES.md#write-back), [Compliance](docs/ENGINEERING_RULES.md#compliance) |
 | Schema, events, NATS or explicit capture | [Persistence and events](docs/ENGINEERING_RULES.md#persistence-and-events) |
-| Field Theory import | [Legacy import](docs/ENGINEERING_RULES.md#legacy-import), `docs/cutover/field-theory.md` |
 | Telemetry or tests | [Telemetry](docs/ENGINEERING_RULES.md#telemetry), `docs/TESTING.md` |
 
 ## Cross-repository changes
 
 Use a workspace changeset for a change to social or event contracts, capture or result APIs, article
-requests, Knowledge inputs, the OAuth callback, deployment secrets or scopes, or the Field Theory
-cutover. The order is contracts, consumers, then this producer. State compatibility, rollout, rollback,
-cost, re-sync or reindexing, and privacy impact.
+requests, Knowledge inputs, the OAuth callback, or deployment secrets or scopes. The order is
+contracts, consumers, then this producer. State compatibility, rollout, rollback, cost, re-sync or
+reindexing, and privacy impact.
 
 ## Code Review Rules
 
