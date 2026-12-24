@@ -301,6 +301,46 @@ async fn an_estimate_sends_nothing_and_a_confirmed_pass_reads_the_list() {
 }
 
 #[tokio::test]
+async fn posts_that_x_withholds_do_not_stop_a_pass_and_stay_archived() {
+    let stage = Stage::new(1_000).await;
+    stage.list.add((1..=6).rev());
+    stage.run(Command::FullPass).await.expect("runs");
+    // X now withholds the author of 5 and the post 6, then a whole page (4 and 3).
+    let post = |id: &str, author: &str| json!({"id": id, "text": "post", "author_id": author, "created_at": "2026-08-01T12:00:00Z"});
+    let problem = |kind: &str, id: &str| json!({"resource_type": kind, "resource_id": id});
+    let users = json!({"users": [{"id": "9", "name": "Author", "username": "author"}]});
+    let pages = [
+        json!({"data": [post("7", "9"), post("5", "404")], "includes": users,
+               "errors": [problem("user", "404"), problem("tweet", "6")],
+               "meta": {"result_count": 2, "next_token": "a"}}),
+        json!({"errors": [problem("tweet", "4"), problem("tweet", "3")],
+               "meta": {"result_count": 0, "next_token": "b"}}),
+        json!({"data": [post("2", "9"), post("1", "9")], "includes": users,
+               "meta": {"result_count": 2}}),
+    ];
+    stage.x.reset().await;
+    for page in pages {
+        Mock::given(path("/2/users/1001/bookmarks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page))
+            .up_to_n_times(1)
+            .mount(&stage.x)
+            .await;
+    }
+    let pass = stage.run(Command::FullPass).await.expect("runs");
+    let archived = stage.archived().await;
+    stage.test.cleanup().await.expect("cleanup");
+
+    assert_eq!(pass.exit_code, 0, "{}", pass.text);
+    assert!(
+        pass.text
+            .contains("3 pages, 3 posts, 4 posts not stored or not published"),
+        "{}",
+        pass.text
+    );
+    assert_eq!(archived, [1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[tokio::test]
 async fn a_missing_limit_or_account_sends_nothing() {
     let mut stage = Stage::new(1_000).await;
     stage.config.live_bookmarks.daily_post_limit = Some(1);

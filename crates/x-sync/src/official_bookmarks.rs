@@ -3,6 +3,7 @@
 //! X bills what an answer returns, so each request is charged to the daily limit with its worst case
 //! before it leaves. A request that X may have billed is not sent a second time by this source.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -535,12 +536,13 @@ impl ReadPage {
             // A token that leads back to this page would never end the pass.
             .filter(|token| !token.is_empty() && Some(*token) != continuation)
             .map(ToOwned::to_owned);
+        let withheld = withheld_posts(&answer);
         let (posts, unreadable) = keep_readable::<PostObject>(answer.get_mut("data"));
         let (users, _) = keep_readable::<UserObject>(answer.pointer_mut("/includes/users"));
         let (media, _) = keep_readable::<MediaObject>(answer.pointer_mut("/includes/media"));
         let mut envelope: Envelope = serde_json::from_value(answer).ok()?;
         let referenced = i64::try_from(envelope.included_tweets().len()).ok()?;
-        let skipped = unreadable + envelope.drop_unusable_posts();
+        let skipped = withheld + unreadable + envelope.drop_unusable_posts();
         Some(Self {
             page: BookmarkPage::new(envelope, next_token).with_skipped(skipped),
             posts: posts.max(stated) + referenced,
@@ -548,6 +550,37 @@ impl ReadPage {
             media,
         })
     }
+}
+
+/// Counts the posts that only `errors` names. X answers 200 and withholds a post whose account is
+/// suspended, deleted or protected. A problem of another resource, such as an author, is no post.
+fn withheld_posts(answer: &Value) -> usize {
+    let objects = |member: &str| {
+        answer
+            .get(member)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    let returned: HashSet<&str> = objects("data")
+        .filter_map(|post| post.get("id")?.as_str())
+        .collect();
+    objects("errors")
+        .filter(|problem| {
+            problem
+                .get("resource_type")
+                .and_then(Value::as_str)
+                .is_none_or(|kind| matches!(kind, "tweet" | "post"))
+        })
+        .filter_map(|problem| {
+            problem
+                .get("resource_id")
+                .or_else(|| problem.get("value"))?
+                .as_str()
+        })
+        .filter(|id| !returned.contains(id))
+        .collect::<HashSet<_>>()
+        .len()
 }
 
 /// Removes the objects that do not decode as `T`. Returns how many objects there were, and how many

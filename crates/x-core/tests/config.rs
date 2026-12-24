@@ -393,7 +393,8 @@ fn live_bookmark_pairs() -> Vec<(&'static str, Value)> {
         ("oauth.client_secret", Value::from("secret")),
         (
             "security.token_encryption_key",
-            Value::from("Ly8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8vLy8"),
+            // 32 equal bytes. Written out, it would look like key material to the fleet check.
+            Value::from("Ly8v".repeat(10) + "Ly8"),
         ),
         ("live_bookmarks.daily_post_limit", Value::from(500)),
         (

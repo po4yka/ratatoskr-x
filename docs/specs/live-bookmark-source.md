@@ -66,7 +66,9 @@ account runs at a time; a second one ends at once.
 - Each request takes 1 from the read budget of the account, see [api-budget](api-budget.md), and each repeated request
   passes the daily limit again.
 - One post that cannot be stored does not lose the page: it is left out and counted in `skipped_count` of the run. The
-  same holds for a post without its author in the answer.
+  same holds for a post without its author in the answer, and for a post that X names only in `errors` because its
+  account is suspended, deleted or protected. None of them stops the pass or counts as removed: a bookmark that the
+  archive already holds stays as it is.
 
 ## What the list proves
 

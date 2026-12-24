@@ -611,6 +611,42 @@ async fn unusable_posts_are_paid_for_and_do_not_lose_the_page() {
 }
 
 #[tokio::test]
+async fn posts_that_only_the_errors_name_are_counted() {
+    let problem = |kind: &str, id: &str| {
+        json!({"resource_type": kind, "resource_id": id, "value": id, "title": "Not Found Error",
+               "type": "https://api.twitter.com/2/problems/resource-not-found"})
+    };
+    let stage = Stage::new().await;
+    stage
+        .answers(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [post("5", "9"), post("6", "404")],
+            "includes": {"users": [{"id": "9", "name": "Author", "username": "author"}]},
+            "errors": [
+                // The author of 6, which is counted as a post without its author.
+                problem("user", "404"),
+                problem("tweet", "7"),
+                problem("tweet", "7"),
+                problem("post", "8"),
+                json!({"value": "10", "title": "Not Found Error"}),
+                // 5 is in the answer, so nothing is missing.
+                problem("tweet", "5"),
+            ],
+            "meta": {"result_count": 2}
+        })))
+        .await;
+    let page = stage.source().fetch_page(None).await.expect("a page");
+    let used = stage.used().await;
+    stage.test.cleanup().await.expect("cleanup");
+    let shown = format!("{page:?}");
+    assert!(shown.contains("skipped: 4"), "6, 7, 8 and 10: {shown}");
+    assert_eq!(
+        used,
+        spend(2, 12_000),
+        "a post that X withheld is not billed"
+    );
+}
+
+#[tokio::test]
 async fn settings_without_a_working_limit_are_refused() {
     let stage = Stage::new().await;
     let free = ResourcePrices {
