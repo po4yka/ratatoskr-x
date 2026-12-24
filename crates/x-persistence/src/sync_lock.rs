@@ -43,11 +43,16 @@ impl AccountSyncLock {
         Ok(None)
     }
 
-    /// Releases the lock and closes its connection.
+    /// Releases the lock and closes its connection. The lock is free when this returns.
     ///
     /// # Errors
-    /// When the connection cannot be closed.
-    pub async fn release(self) -> Result<(), PersistenceError> {
+    /// When the database cannot be reached.
+    pub async fn release(mut self) -> Result<(), PersistenceError> {
+        // Closing alone is not enough: the server ends the session, and with it the lock, later.
+        sqlx::query("select pg_advisory_unlock_all()")
+            .execute(&mut self.connection)
+            .await
+            .map_err(PersistenceError::Query)?;
         self.connection
             .close()
             .await
