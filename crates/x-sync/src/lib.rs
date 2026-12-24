@@ -748,7 +748,9 @@ pub(crate) async fn exclusively<T>(
     };
     let outcome = pass.await;
     // The outcome is already stored. A lock that cannot be released ends with its connection.
-    let _ = lock.release().await;
+    if lock.release().await.is_err() {
+        tracing::warn!(%account_id, "the bookmark pass lock was not released explicitly");
+    }
     outcome
 }
 
