@@ -74,6 +74,13 @@ pub enum FlowError {
     /// The provider rejected the current refresh token outright.
     #[error("the provider rejected the current refresh token")]
     UpstreamInvalidation,
+    /// The provider answered, but not about the grant: a rate limit, a server fault or an answer
+    /// that names no OAuth error. Nothing changes, and a later call can succeed.
+    #[error("the provider could not process the token request now")]
+    TemporarilyUnavailable,
+    /// The provider refused the client id or secret of the X app, not the grant of the user.
+    #[error("the provider rejected the client registration")]
+    ClientRejected,
     /// The provider could not be reached at all.
     #[error("the provider could not be reached")]
     Transport,

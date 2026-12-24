@@ -72,7 +72,9 @@ impl TokenClient {
     /// # Errors
     /// [`FlowError::Transport`] when the endpoint cannot be reached at all;
     /// [`FlowError::UpstreamInvalidation`] when a completed provider answer rejects
-    /// the grant; [`FlowError::MalformedProviderResponse`] for unusable bodies.
+    /// the grant; [`FlowError::ClientRejected`] when it rejects the X app;
+    /// [`FlowError::TemporarilyUnavailable`] for any other refusal;
+    /// [`FlowError::MalformedProviderResponse`] for unusable bodies.
     pub(crate) async fn exchange_code(
         &self,
         code: &str,
@@ -146,10 +148,7 @@ impl TokenClient {
         if status.is_success() {
             return parse_token_response(&body);
         }
-        // A completed provider answer that rejects this credential is an
-        // invalidation: the provider demonstrably answered against the grant.
-        // Only a request that never completed is [`FlowError::Transport`].
-        Err(FlowError::UpstreamInvalidation)
+        Err(classify_refusal(status, &body))
     }
 
     /// Posts one form-encoded body with HTTP Basic client authentication when a
@@ -170,6 +169,26 @@ impl TokenClient {
         }
         let response = request.send().await.map_err(|_| FlowError::Transport)?;
         bounded_response(response).await
+    }
+}
+
+/// Decides what a completed refusal says about the grant.
+///
+/// Only an OAuth error of RFC 6749 section 5.2 speaks about it. A rate limit, a server fault or a
+/// page of a gateway does not, so none of them may end a credential.
+fn classify_refusal(status: reqwest::StatusCode, body: &str) -> FlowError {
+    if !matches!(status.as_u16(), 400 | 401) {
+        return FlowError::TemporarilyUnavailable;
+    }
+    match extract_string_member(body, "error")
+        .ok()
+        .flatten()
+        .as_deref()
+    {
+        // X reports an unknown refresh token as `invalid_request` and not as `invalid_grant`.
+        Some("invalid_grant" | "invalid_request") => FlowError::UpstreamInvalidation,
+        Some("invalid_client" | "unauthorized_client") => FlowError::ClientRejected,
+        _ => FlowError::TemporarilyUnavailable,
     }
 }
 

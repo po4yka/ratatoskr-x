@@ -262,7 +262,7 @@ pub async fn rotate_guarded_tx(
     credential_id: sqlx::types::Uuid,
     new_encrypted_payload: &[u8],
     new_expires_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
-    retired_hash: &str,
+    retired_hash: Option<&str>,
     expected_superseded: Option<&str>,
 ) -> Result<bool, PersistenceError> {
     let result = sqlx::query(

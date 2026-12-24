@@ -73,11 +73,13 @@ concurrent refreshes each use the token that is current at their turn.
 | the presented token matches the retired hash | reuse: the stored tokens are erased, the credential is `revoked`, the account is `reauth_required` |
 | the presented token matches neither token | refused as stale; the credential stays active and unchanged |
 | the credential is not active | refused without contact to the provider |
-| the provider answers with an error status | the credential is `expired` and keeps its payload; the account is `reauth_required` |
+| 400 or 401 with `invalid_grant` or `invalid_request` | the credential is `expired` and keeps its payload; the account is `reauth_required` |
+| 400 or 401 with `invalid_client` or `unauthorized_client` | a typed error about the X app; nothing changes |
+| any other refusal, such as 429, 5xx or a gateway page | a typed transient error; nothing changes |
 | the call fails at the transport level | a typed transient error; nothing changes |
 
-- Planned: only an `invalid_grant` answer expires the credential. Today a 429 or a 5xx answer does it too.
-- Planned: an answer without a new refresh token keeps the current one. Today an empty token replaces it.
+- `invalid_request` counts as a rejected grant because X answers an unknown refresh token with it.
+- An answer without a new refresh token keeps the current one, and no hash is retired.
 
 ## Revocation
 
