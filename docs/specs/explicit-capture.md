@@ -17,9 +17,9 @@ belongs to one owner and never exposes what another account synchronized. The ru
   owner (the command tenant), the operation id, the provider post id and status `accepted`.
 - A permalink without a status id is stored as `unavailable`, with the terminal `failed` report (code
   `social.source.unavailable`, not retryable) in the same transaction.
-- A redelivered command adds no capture row and no outbox row.
+- A redelivered command adds no capture row and no outbox row, also after the inbox has forgotten it.
 - A command without a tenant, with another provider or provenance, or with an invalid payload is poison and
-  is terminated. A database failure is retried after 5 seconds.
+  is terminated. After a database failure the broker delivers the command again.
 
 ## Resolution
 
@@ -59,6 +59,7 @@ ends that capture only. The worker and the other captures continue.
 - After transient failure `n`, the next attempt waits `min(30 s * 4^(n-1), 30 min)`: 30 seconds, 2 minutes,
   8 minutes, 30 minutes. The fifth failure is terminal. Permanent classes end at once.
 - A worker holds a claimed capture for 120 seconds. After that, another worker can take it.
+- At a shutdown the worker finishes the capture that it resolves and starts no other.
 
 ## Preserved sources
 

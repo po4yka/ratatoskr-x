@@ -66,8 +66,8 @@ async fn concurrent_identical_observations_emit_one_knowledge_request() {
             .await
             .expect("revision count is readable");
     let requests: i64 = sqlx::query_scalar(
-        "select count(*) from x_archive.outbox_events \
-         where event_type in ('social.source.captured.v1', 'social.source.updated.v1')",
+        "select count(*) from x_archive.outbox \
+         where subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
     )
     .fetch_one(test.database.pool())
     .await
@@ -136,8 +136,8 @@ async fn completion_redelivery_links_exact_revision_once() {
         .await
         .expect("link count is readable");
     let receipts: i64 =
-        sqlx::query_scalar("select count(*) from x_archive.inbox_events where event_type = $1")
-            .bind("knowledge.analysis.completed.v1")
+        sqlx::query_scalar("select count(*) from x_archive.inbox where subject = $1")
+            .bind("evt.knowledge.analysis.completed.v1")
             .fetch_one(test.database.pool())
             .await
             .expect("receipt count is readable");

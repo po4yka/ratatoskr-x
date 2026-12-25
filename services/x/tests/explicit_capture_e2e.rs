@@ -10,39 +10,22 @@
 )]
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use async_nats::jetstream;
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
 use ratatoskr_social_contracts::SocialSourceCaptured;
+use support::{Bus, EVENTS_STREAM, wait_for};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use x_budget::gate::SystemClock;
-use x_capture::consume_browser_commands;
-use x_capture::relay::{JetStreamPublisher, OutboxRelay};
-use x_persistence::outbox::ResendPolicy;
-use x_persistence::test_support::TestDatabase;
+use x_persistence::removal_acknowledgement::ResendPolicy;
 use x_sync::test_support::TlsFake;
 use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker};
 
-/// Removals are not acknowledged in this test, so the resend schedule only has to exist.
-fn resend_policy() -> ResendPolicy {
-    ResendPolicy::new(Duration::from_mins(10), Duration::from_hours(6))
-}
-
-/// The scenarios share the `cmd.x.capture.requested.v1` subject, so they run one at a time.
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+mod support;
 
 const POST: &str = "1900000000000000007";
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the integration binary chooses its isolated JetStream endpoint"
-)]
-fn nats_url() -> String {
-    std::env::var("X_TEST_NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:14224".to_owned())
-}
 
 fn command(owner: uuid::Uuid, command_id: uuid::Uuid, operation: uuid::Uuid) -> String {
     serde_json::json!({
@@ -102,176 +85,92 @@ fn not_authorized() -> serde_json::Value {
     }]})
 }
 
-/// Provisions what Edge and Platform provision: both streams and this scenario's X durable.
-async fn provision(
-    context: &jetstream::Context,
-) -> (jetstream::stream::Stream, jetstream::stream::Stream, String) {
-    let commands = context
-        .get_or_create_stream(jetstream::stream::Config {
-            name: "ratatoskr_commands".to_owned(),
-            subjects: vec!["cmd.>".to_owned()],
-            ..jetstream::stream::Config::default()
-        })
-        .await
-        .expect("the command stream");
-    let events = context
-        .get_or_create_stream(jetstream::stream::Config {
-            name: "ratatoskr_events".to_owned(),
-            subjects: vec!["evt.>".to_owned()],
-            ..jetstream::stream::Config::default()
-        })
-        .await
-        .expect("the event stream");
-    let durable = format!("x_e2e_capture_{}", uuid::Uuid::now_v7().simple());
-    commands
-        .create_consumer(jetstream::consumer::pull::Config {
-            durable_name: Some(durable.clone()),
-            filter_subject: x_capture::COMMAND_SUBJECT.to_owned(),
-            ack_policy: jetstream::consumer::AckPolicy::Explicit,
-            deliver_policy: jetstream::consumer::DeliverPolicy::New,
-            ..jetstream::consumer::pull::Config::default()
-        })
-        .await
-        .expect("Platform preprovisions the X durable");
-    (commands, events, durable)
-}
-
-/// Runs one command through the consumer, the worker and the relay; returns the outbox rows in
-/// creation order with the stored messages the broker holds for them.
+/// Runs one command through the bus tasks and the capture worker; returns the outbox rows in
+/// their order with the messages that the broker holds for them.
 async fn run_scenario(
     api_base_url: &str,
     extra_ca_pem: Option<&[u8]>,
     owner: uuid::Uuid,
 ) -> Vec<(uuid::Uuid, String, EventEnvelope)> {
-    let test = TestDatabase::create().await.expect("a disposable database");
-    let context = jetstream::new(
-        async_nats::connect(nats_url())
-            .await
-            .expect("the test broker connects"),
-    );
-    let (commands, events, durable) = provision(&context).await;
-    let (consumer_database, consumer_context, consumer_durable) =
-        (test.database.clone(), context.clone(), durable.clone());
-    let consumer = tokio::spawn(async move {
-        consume_browser_commands(
-            &consumer_context,
-            &consumer_database,
-            "ratatoskr_commands",
-            &consumer_durable,
-            std::future::pending(),
-        )
-        .await
-    });
-
+    let bus = Bus::start().await;
+    let tasks = bus.run(ResendPolicy::default());
     let (command_id, operation) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
-    context
-        .publish(
-            x_capture::COMMAND_SUBJECT,
-            command(owner, command_id, operation).into_bytes().into(),
-        )
-        .await
-        .expect("the command publishes")
-        .await
-        .expect("JetStream stores the command");
-    wait_for("the consumer persists the capture", || {
-        let database = test.database.clone();
-        async move {
-            let count: i64 = sqlx::query_scalar("select count(*) from x_archive.explicit_captures")
-                .fetch_one(database.pool())
-                .await
-                .expect("capture count");
-            count == 1
-        }
+    bus.publish(
+        x_capture::COMMAND_SUBJECT,
+        command(owner, command_id, operation),
+    )
+    .await;
+    wait_for("the capture", async || {
+        let captures: i64 = sqlx::query_scalar("select count(*) from x_archive.explicit_captures")
+            .fetch_one(bus.database().pool())
+            .await
+            .expect("the capture count is readable");
+        captures == 1
     })
     .await;
 
     let resolver = AppBearerResolver::new(api_base_url, "end-to-end-token", extra_ca_pem)
         .expect("the resolver");
-    let worker = PublicCaptureWorker::new(
-        test.database.clone(),
+    let summary = PublicCaptureWorker::new(
+        bus.database().clone(),
         Arc::new(resolver),
         Arc::new(SystemClock),
         CapturePolicy::new(5, 8),
-    );
-    let summary = worker
-        .run_due_once()
-        .await
-        .expect("the worker pass completes");
+    )
+    .run_due_once()
+    .await
+    .expect("the worker pass completes");
     assert_eq!(summary.claimed, 1);
 
-    let relay = OutboxRelay::new(
-        test.database.clone(),
-        Arc::new(JetStreamPublisher::new(context.clone())),
-        resend_policy(),
-    );
-    let relayed = relay.run_once().await.expect("the relay pass completes");
-
-    let rows: Vec<(uuid::Uuid, String)> = sqlx::query_as(
-        "select id, event_type from x_archive.outbox_events order by created_at, id",
+    wait_for("the relay to publish every row", async || {
+        let waiting: i64 =
+            sqlx::query_scalar("select count(*) from x_archive.outbox where published_at is null")
+                .fetch_one(bus.database().pool())
+                .await
+                .expect("the outbox is readable");
+        waiting == 0
+    })
+    .await;
+    tasks.stop().await;
+    let rows: Vec<(uuid::Uuid, String, i64)> = sqlx::query_as(
+        "select message_id, payload->>'event_type', stream_sequence \
+           from x_archive.outbox order by position",
     )
-    .fetch_all(test.database.pool())
+    .fetch_all(bus.database().pool())
     .await
     .expect("the outbox is readable");
-    assert_eq!(usize::try_from(relayed.published).ok(), Some(rows.len()));
+    let events = bus
+        .edge
+        .get_stream(EVENTS_STREAM)
+        .await
+        .expect("the events stream");
     let mut held = Vec::new();
-    for (id, event_type) in rows {
-        let stream = if event_type.starts_with("content.") {
-            &commands
-        } else {
-            &events
-        };
-        let envelope = broker_copy(stream, &id.to_string())
-            .await
-            .unwrap_or_else(|| panic!("{event_type} reached the broker"));
+    for (id, event_type, sequence) in rows {
+        let envelope = broker_copy(&events, sequence, id).await;
         held.push((id, event_type, envelope));
     }
-    consumer.abort();
-    let _ = consumer.await;
-    commands
-        .delete_consumer(&durable)
-        .await
-        .expect("test durable cleanup");
-    test.cleanup().await.expect("cleanup drops the database");
+    bus.finish().await;
     held
 }
 
-async fn wait_for<F, Fut>(what: &str, mut condition: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while !condition().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-/// The envelope the broker stored under `Nats-Msg-Id: message_id`, newest first.
+/// The envelope at `sequence`, which the broker stored under `Nats-Msg-Id: id`.
 async fn broker_copy(
     stream: &jetstream::stream::Stream,
-    message_id: &str,
-) -> Option<EventEnvelope> {
-    let mut stream = stream.clone();
-    let last = stream
-        .info()
+    sequence: i64,
+    id: uuid::Uuid,
+) -> EventEnvelope {
+    let stored = stream
+        .get_raw_message(u64::try_from(sequence).expect("a stream sequence"))
         .await
-        .expect("stream info")
-        .state
-        .last_sequence;
-    for sequence in (last.saturating_sub(2_000).max(1)..=last).rev() {
-        let Ok(message) = stream.get_raw_message(sequence).await else {
-            continue;
-        };
-        if message
+        .expect("the broker holds the message");
+    assert_eq!(
+        stored
             .headers
             .get(async_nats::header::NATS_MESSAGE_ID)
-            .is_some_and(|value| value.as_str() == message_id)
-        {
-            return EventEnvelope::from_json(&message.payload).ok();
-        }
-    }
-    None
+            .map(|value| value.as_str().to_owned()),
+        Some(id.to_string())
+    );
+    EventEnvelope::from_json(&stored.payload).expect("a complete envelope")
 }
 
 fn report(envelope: &EventEnvelope) -> OperationReported {
@@ -339,7 +238,6 @@ fn assert_captured_and_reported(held: &[(uuid::Uuid, String, EventEnvelope)], ow
 
 #[tokio::test]
 async fn a_public_post_is_queued_preserved_and_reported_through_the_broker() {
-    let _one = ONE_AT_A_TIME.lock().await;
     let api = x_api(ResponseTemplate::new(200).set_body_json(public_post())).await;
     let owner = uuid::Uuid::now_v7();
 
@@ -350,7 +248,6 @@ async fn a_public_post_is_queued_preserved_and_reported_through_the_broker() {
 
 #[tokio::test]
 async fn a_post_the_app_may_not_read_is_reported_unavailable_with_no_social_fact() {
-    let _one = ONE_AT_A_TIME.lock().await;
     let api = x_api(ResponseTemplate::new(200).set_body_json(not_authorized())).await;
     let owner = uuid::Uuid::now_v7();
 
@@ -378,7 +275,6 @@ async fn a_post_the_app_may_not_read_is_reported_unavailable_with_no_social_fact
 
 #[tokio::test]
 async fn the_success_leg_runs_over_https_with_a_private_ca() {
-    let _one = ONE_AT_A_TIME.lock().await;
     let fake = TlsFake::start(public_post().to_string())
         .await
         .expect("the loopback HTTPS fake starts");

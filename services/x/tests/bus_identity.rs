@@ -12,141 +12,115 @@
 use std::time::Duration;
 
 use async_nats::jetstream;
-use ratatoskr_x::bus::connect_bus;
-use ratatoskr_x::deletion_acks;
-use ratatoskr_x::extractor_reports;
-use support::{ACK_SUBJECT, Enforcing, Keys};
-use x_core::config::BusConfig;
+use ratatoskr_service_runtime::ComponentState;
+use ratatoskr_x::bus::{ACKS_DURABLE, ACKS_SUBJECT, REPORTS_DURABLE, REPORTS_SUBJECT};
+use support::{Bus, COMMANDS_DURABLE, EVENTS_STREAM, durable_config, wait_for};
+use x_persistence::removal_acknowledgement::ResendPolicy;
 
 mod support;
 
-const COMMANDS_STREAM: &str = "ratatoskr_commands";
-const EVENTS_STREAM: &str = "ratatoskr_events";
-const COMMANDS_DURABLE: &str = "ratatoskr_x_browser_capture";
-const REPORT_SUBJECT: &str = "evt.platform.operation.reported.v1";
 /// A durable of another producer on the same stream: the X stanza must not reach it.
 const SIBLING_DURABLE: &str = "ratatoskr_chatgpt_deletion_acks";
 
-/// Creates what Edge creates: both streams, the durables the X identity may use and one durable of
-/// a sibling producer that it may not.
-async fn provision(url: &str, admin_seed: &str) -> jetstream::Context {
-    let admin = async_nats::ConnectOptions::with_nkey(admin_seed.to_owned())
-        .connect(url)
-        .await
-        .expect("the provisioning identity connects");
-    let context = jetstream::new(admin);
-    let commands = context
-        .get_or_create_stream(jetstream::stream::Config {
-            name: COMMANDS_STREAM.to_owned(),
-            subjects: vec!["cmd.>".to_owned()],
-            ..jetstream::stream::Config::default()
-        })
-        .await
-        .expect("the command stream exists");
-    commands
-        .create_consumer(jetstream::consumer::pull::Config {
-            durable_name: Some(COMMANDS_DURABLE.to_owned()),
-            filter_subject: "cmd.x.capture.requested.v1".to_owned(),
-            ack_policy: jetstream::consumer::AckPolicy::Explicit,
-            ..jetstream::consumer::pull::Config::default()
-        })
-        .await
-        .expect("the command durable exists");
-    let events = context
-        .get_or_create_stream(jetstream::stream::Config {
-            name: EVENTS_STREAM.to_owned(),
-            subjects: vec!["evt.>".to_owned()],
-            ..jetstream::stream::Config::default()
-        })
-        .await
-        .expect("the event stream exists");
-    events
-        .create_consumer(jetstream::consumer::pull::Config {
-            durable_name: Some(extractor_reports::DURABLE.to_owned()),
-            filter_subject: REPORT_SUBJECT.to_owned(),
-            ack_policy: jetstream::consumer::AckPolicy::Explicit,
-            ack_wait: Duration::from_secs(30),
-            ..jetstream::consumer::pull::Config::default()
-        })
-        .await
-        .expect("the report durable exists");
-    for durable in [deletion_acks::DURABLE, SIBLING_DURABLE] {
-        events
-            .create_consumer(jetstream::consumer::pull::Config {
-                durable_name: Some(durable.to_owned()),
-                filter_subject: ACK_SUBJECT.to_owned(),
-                ack_policy: jetstream::consumer::AckPolicy::Explicit,
-                ack_wait: Duration::from_secs(30),
-                ..jetstream::consumer::pull::Config::default()
-            })
-            .await
-            .expect("the acknowledgement durable exists");
-    }
-    context
-}
-
-fn bus_config(broker: &Enforcing, seed_path: &std::path::Path) -> BusConfig {
-    BusConfig {
-        url: broker.url(),
-        nkey_seed_path: seed_path.display().to_string(),
-        stream_name: COMMANDS_STREAM.to_owned(),
-        consumer_name: COMMANDS_DURABLE.to_owned(),
-        events_stream_name: EVENTS_STREAM.to_owned(),
-    }
-}
-
 #[tokio::test]
-async fn the_service_completes_jetstream_requests_under_its_inbox_prefix() {
-    let keys = Keys::new();
-    let broker = Enforcing::start(&keys);
-    provision(&broker.url(), &keys.admin.seed().expect("an admin seed")).await;
-    let seed_path = broker.write_seed("x.nkey", &keys.x);
+async fn the_service_uses_its_durables_and_publishes_under_the_x_stanza() {
+    let bus = Bus::start().await;
+    let worker = bus.run(ResendPolicy::default());
 
-    let client = connect_bus(&bus_config(&broker, &seed_path))
-        .await
-        .expect("the service connects through its own connection function");
-    let context = jetstream::new(client);
-    x_capture::ensure_browser_consumer(&context, COMMANDS_STREAM, COMMANDS_DURABLE)
-        .await
-        .expect("the command durable verifies under the X stanza");
-    extractor_reports::ensure_reports_consumer(&context, EVENTS_STREAM, extractor_reports::DURABLE)
-        .await
-        .expect("the report durable verifies under the X stanza");
-    deletion_acks::ensure_acks_consumer(&context, EVENTS_STREAM, deletion_acks::DURABLE)
-        .await
-        .expect("the acknowledgement durable verifies under the X stanza");
-    let ack = context
-        .publish(REPORT_SUBJECT, "{}".into())
+    wait_for("every task to be ready", async || {
+        worker.readiness.is_ready()
+    })
+    .await;
+    let names: Vec<String> = worker
+        .readiness
+        .components()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "outbox_upkeep",
+            "outbox",
+            COMMANDS_DURABLE,
+            REPORTS_DURABLE,
+            ACKS_DURABLE
+        ]
+    );
+    let stored = jetstream::new(bus.client.clone())
+        .publish(REPORTS_SUBJECT, "{}".into())
         .await
         .expect("the report publishes")
         .await
         .expect("the broker acknowledges the report");
-    assert_eq!(
-        ack.stream, EVENTS_STREAM,
-        "the report is stored by Edge's stream"
-    );
+    assert_eq!(stored.stream, EVENTS_STREAM);
+    worker.stop().await;
+    bus.finish().await;
+}
+
+/// The service never creates a durable or changes one: that could widen the filter of a compromised
+/// identity.
+#[tokio::test]
+async fn a_missing_or_different_durable_keeps_the_service_out_of_readiness() {
+    let bus = Bus::start().await;
+    let events = bus
+        .edge
+        .get_stream(EVENTS_STREAM)
+        .await
+        .expect("the events stream");
+    events
+        .delete_consumer(REPORTS_DURABLE)
+        .await
+        .expect("the durable is deleted");
+    events
+        .delete_consumer(ACKS_DURABLE)
+        .await
+        .expect("the durable is deleted");
+    events
+        .create_consumer(durable_config(ACKS_DURABLE, "evt.knowledge.>"))
+        .await
+        .expect("a durable of another shape");
+    let worker = bus.run(ResendPolicy::default());
+
+    wait_for("the command consumer to work", async || {
+        worker
+            .readiness
+            .components()
+            .iter()
+            .any(|(name, state)| name == COMMANDS_DURABLE && *state == ComponentState::Ready)
+    })
+    .await;
+    wait_for("both consumers to be refused", async || {
+        let components = worker.readiness.components();
+        [REPORTS_DURABLE, ACKS_DURABLE].iter().all(|durable| {
+            components.iter().any(|(name, state)| {
+                name == durable && *state == ComponentState::Down("restarting")
+            })
+        })
+    })
+    .await;
+    assert!(!worker.readiness.is_ready());
+    worker.stop().await;
+    bus.finish().await;
 }
 
 /// XR-021 CONTRACTS.md R5-11 rule 3: the X stanza reaches its own acknowledgement durable and no
 /// sibling producer's.
 #[tokio::test]
 async fn the_x_stanza_fetches_from_its_own_acknowledgement_durable_and_from_no_sibling() {
-    let keys = Keys::new();
-    let broker = Enforcing::start(&keys);
-    let edge = provision(&broker.url(), &keys.admin.seed().expect("an admin seed")).await;
-    let seed_path = broker.write_seed("x.nkey", &keys.x);
-    edge.publish(ACK_SUBJECT, "{}".into())
+    let bus = Bus::start().await;
+    bus.edge
+        .get_stream(EVENTS_STREAM)
         .await
-        .expect("the acknowledgement publishes")
+        .expect("the events stream")
+        .create_consumer(durable_config(SIBLING_DURABLE, ACKS_SUBJECT))
         .await
-        .expect("the broker stores the acknowledgement");
+        .expect("the durable of the sibling exists");
+    bus.publish(ACKS_SUBJECT, "{}".to_owned()).await;
 
-    let client = connect_bus(&bus_config(&broker, &seed_path))
-        .await
-        .expect("the service connects");
-    let context = jetstream::new(client);
+    let context = jetstream::new(bus.client.clone());
     let own = context
-        .get_consumer_from_stream(deletion_acks::DURABLE, EVENTS_STREAM)
+        .get_consumer_from_stream(ACKS_DURABLE, EVENTS_STREAM)
         .await
         .expect("the own durable is visible");
     let mut batch = own
@@ -174,4 +148,5 @@ async fn the_x_stanza_fetches_from_its_own_acknowledgement_durable_and_from_no_s
         !matches!(sibling, Ok(Ok(_))),
         "a sibling producer's durable is out of reach of the X stanza"
     );
+    bus.finish().await;
 }

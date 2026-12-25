@@ -162,8 +162,8 @@ pub(crate) async fn seed_capture(test: &TestDatabase, n: u32, owner: Uuid) -> Se
 
 pub(crate) async fn envelopes(test: &TestDatabase, event_type: &str) -> Vec<EventEnvelope> {
     let payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-        "select payload from x_archive.outbox_events where event_type = $1 \
-         order by created_at, id",
+        "select payload from x_archive.outbox where payload->>'event_type' = $1 \
+         order by position",
     )
     .bind(event_type)
     .fetch_all(test.database.pool())

@@ -541,83 +541,108 @@ CREATE TABLE IF NOT EXISTS x_archive.post_article_links (
     PRIMARY KEY (social_source_id, article_capture_id)
 );
 
--- Every row is the COMPLETE canonical envelope (an EventEnvelope, or a CommandEnvelope for
--- content.capture.requested.v1), and `id` is the envelope's own event or command id: the relay
--- publishes `payload` unchanged with `id` as the broker deduplication id (XR-021 CONTRACTS.md
--- S02). `id` has no default so a bare payload cannot be inserted by accident, and the closed
--- `event_type` list means a row the relay cannot map to a subject cannot exist.
-CREATE TABLE IF NOT EXISTS x_archive.outbox_events (
-    id              uuid PRIMARY KEY,
-    aggregate       text NOT NULL,
-    event_type      text NOT NULL
-        CONSTRAINT outbox_events_event_type_allowed
-        CHECK (event_type IN ('platform.operation.reported.v1',
-                              'social.source.captured.v1',
-                              'social.source.updated.v1',
-                              'social.source.removed.v1',
-                              'content.capture.requested.v1')),
-    payload         jsonb NOT NULL,
-    correlation_id  text,
-    causation_id    text,
-    created_at      timestamptz NOT NULL DEFAULT now(),
-    published_at    timestamptz,
-    attempt_count   integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
-    last_error      text,
-    next_attempt_at timestamptz NOT NULL DEFAULT now(),
-    -- Set when the body can never be delivered (larger than the broker's `max_payload`): the
-    -- relay never selects the row again and the row never counts against relay health
-    -- (XR-021 CONTRACTS.md R2-04).
+-- Every payload is the COMPLETE canonical envelope (an EventEnvelope, or a CommandEnvelope for
+-- content.capture.requested.v1), and `message_id` is the envelope's own event or command id: the
+-- relay publishes `payload` with `message_id` as the broker deduplication id (XR-021 CONTRACTS.md
+-- S02).
+--
+-- The columns up to undeliverable_at, their constraints and outbox_unpublished_idx are the
+-- definition of ratatoskr-service-runtime (crates/service-runtime/sql/messaging.sql in
+-- ratatoskr-contracts); crates/x-persistence/tests/messaging_tables.rs compares them. The other
+-- columns, constraints, the second index and the trigger belong to this service.
+CREATE TABLE IF NOT EXISTS x_archive.outbox (
+    message_id       uuid        PRIMARY KEY,
+    position         bigint      GENERATED ALWAYS AS IDENTITY,
+    subject          text        NOT NULL,
+    payload          jsonb       NOT NULL,
+    enqueued_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    attempt_count    integer     NOT NULL DEFAULT 0,
+    next_attempt_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    claimed_by       uuid,
+    claimed_until    timestamptz,
+    published_at     timestamptz,
+    stream_sequence  bigint,
+    last_error       text,
     undeliverable_at timestamptz,
-    -- Removal acknowledgement (XR-021 CONTRACTS.md R5-11). Only `social.source.removed.v1` rows use
-    -- these four columns. The `ratatoskr_events` stream drops its oldest messages, so a removal that
-    -- Knowledge has not acknowledged is published again, unchanged, until `acknowledged_at` is set:
-    -- `next_resend_at` is when the next copy is due (armed when the row is marked published),
-    -- `resend_count` doubles the delay up to the configured cap, and `ack_outcome` records what
-    -- Knowledge did (`refused` stops the resend too, and an operator must look).
-    acknowledged_at timestamptz,
-    ack_outcome     text CHECK (ack_outcome IN ('applied', 'refused')),
-    resend_count    integer NOT NULL DEFAULT 0 CHECK (resend_count >= 0),
-    next_resend_at  timestamptz
+    -- Removal acknowledgement (XR-021 CONTRACTS.md R5-11). Only `evt.social.source.removed.v1` rows
+    -- use these three columns. The `ratatoskr_events` stream drops its oldest messages, so a removal
+    -- that Knowledge has not acknowledged is published again, unchanged: the service sets
+    -- `published_at` back to null when a copy is due and counts it in `resend_count`. `ack_outcome`
+    -- records what Knowledge did (`refused` ends the resend too, and an operator must look).
+    acknowledged_at  timestamptz,
+    ack_outcome      text,
+    resend_count     integer     NOT NULL DEFAULT 0,
+
+    CONSTRAINT outbox_subject_is_a_message_subject
+        CHECK (subject ~ '^(cmd|evt)(\.[a-z][a-z0-9_-]*){2,}\.v[1-9][0-9]*$'),
+    CONSTRAINT outbox_payload_is_an_object
+        CHECK (jsonb_typeof(payload) = 'object'),
+    CONSTRAINT outbox_attempt_count_is_not_negative
+        CHECK (attempt_count >= 0),
+    CONSTRAINT outbox_claim_is_whole
+        CHECK ((claimed_by IS NULL) = (claimed_until IS NULL)),
+    CONSTRAINT outbox_last_error_is_a_class
+        CHECK (last_error ~ '^[a-z][a-z0-9_]{0,63}$'),
+    CONSTRAINT outbox_has_one_final_state
+        CHECK (published_at IS NULL OR undeliverable_at IS NULL),
+    CONSTRAINT outbox_subject_is_known
+        CHECK (subject IN ('evt.platform.operation.reported.v1',
+                           'evt.social.source.captured.v1',
+                           'evt.social.source.updated.v1',
+                           'evt.social.source.removed.v1',
+                           'cmd.content.capture.requested.v1')),
+    CONSTRAINT outbox_ack_outcome_is_known
+        CHECK (ack_outcome IN ('applied', 'refused')),
+    CONSTRAINT outbox_resend_count_is_not_negative
+        CHECK (resend_count >= 0),
+    CONSTRAINT outbox_only_removals_are_acknowledged
+        CHECK (subject = 'evt.social.source.removed.v1'
+               OR (acknowledged_at IS NULL AND ack_outcome IS NULL AND resend_count = 0))
 );
 
-CREATE INDEX IF NOT EXISTS outbox_events_unpublished_idx
-    ON x_archive.outbox_events (next_attempt_at, created_at, id)
+CREATE INDEX IF NOT EXISTS outbox_unpublished_idx ON x_archive.outbox (position)
     WHERE published_at IS NULL AND undeliverable_at IS NULL;
 
 -- A removal that Knowledge has not acknowledged is the only copy of the deletion this service can
 -- send again (XR-021 CONTRACTS.md R5-11), so no statement may delete it: not a retention sweep, not
--- a privacy deletion. A sweep that must run adds the predicate
--- `NOT (event_type = 'social.source.removed.v1' AND acknowledged_at IS NULL)`.
+-- a privacy deletion. A sweep adds the predicate
+-- `(subject <> 'evt.social.source.removed.v1' OR acknowledged_at IS NOT NULL)`.
 CREATE OR REPLACE FUNCTION x_archive.refuse_unacknowledged_removal_delete()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF OLD.event_type = 'social.source.removed.v1' AND OLD.acknowledged_at IS NULL THEN
-        RAISE EXCEPTION 'outbox row % is a removal that Knowledge has not acknowledged', OLD.id
+    IF OLD.subject = 'evt.social.source.removed.v1' AND OLD.acknowledged_at IS NULL THEN
+        RAISE EXCEPTION 'outbox row % is a removal that Knowledge has not acknowledged',
+            OLD.message_id
             USING ERRCODE = 'restrict_violation';
     END IF;
     RETURN OLD;
 END
 $$;
 
-DROP TRIGGER IF EXISTS outbox_events_keep_unacknowledged_removal ON x_archive.outbox_events;
-CREATE TRIGGER outbox_events_keep_unacknowledged_removal
-    BEFORE DELETE ON x_archive.outbox_events
+DROP TRIGGER IF EXISTS outbox_keep_unacknowledged_removal ON x_archive.outbox;
+CREATE TRIGGER outbox_keep_unacknowledged_removal
+    BEFORE DELETE ON x_archive.outbox
     FOR EACH ROW EXECUTE FUNCTION x_archive.refuse_unacknowledged_removal_delete();
 
 -- The resend pass and the tombstone gauges read only the removals Knowledge has not acknowledged.
-CREATE INDEX IF NOT EXISTS outbox_events_unacknowledged_removal_idx
-    ON x_archive.outbox_events (next_resend_at, created_at)
-    WHERE event_type = 'social.source.removed.v1' AND acknowledged_at IS NULL;
+CREATE INDEX IF NOT EXISTS outbox_unacknowledged_idx ON x_archive.outbox (published_at)
+    WHERE acknowledged_at IS NULL AND subject = 'evt.social.source.removed.v1';
 
-CREATE TABLE IF NOT EXISTS x_archive.inbox_events (
-    id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    source      text NOT NULL,
-    event_type  text NOT NULL,
-    event_id    text NOT NULL UNIQUE,
-    payload     jsonb NOT NULL,
-    consumed_at timestamptz
+-- Consumer deduplication under at-least-once delivery, as ratatoskr-service-runtime defines it. Rows
+-- older than 8 days are deleted, so no table may refer to one.
+CREATE TABLE IF NOT EXISTS x_archive.inbox (
+    consumer    text        NOT NULL,
+    message_id  uuid        NOT NULL,
+    subject     text        NOT NULL,
+    outcome     text        NOT NULL,
+    consumed_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+
+    CONSTRAINT inbox_message_is_consumed_once
+        PRIMARY KEY (consumer, message_id),
+    CONSTRAINT inbox_outcome_is_known
+        CHECK (outcome IN ('applied', 'skipped', 'rejected'))
 );
 
 -- An explicit browser capture is local user intent, not a native X bookmark, and it belongs to

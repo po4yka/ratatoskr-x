@@ -106,9 +106,8 @@ cargo test --locked -p ratatoskr-x-sync --test bookmark_snapshot keeps_previous_
 cargo test --locked -p ratatoskr-x-normalize   # one component; this one needs no service
 ```
 
-Most other suites need PostgreSQL. `ratatoskr-x-capture` and `ratatoskr-x` also need NATS with
-JetStream, and `ratatoskr-x` needs `nats-server` on `PATH`. The containers, their variables and the
-full gate command list are in `DEVELOPMENT.md` (section "The gate").
+Most other suites need PostgreSQL. `ratatoskr-x` also needs NATS with JetStream
+and `nats-server` on `PATH`. The containers, their variables and the full gate command list are in `DEVELOPMENT.md` (section "The gate").
 
 ## Sources of truth
 

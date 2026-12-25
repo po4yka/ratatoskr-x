@@ -1,7 +1,7 @@
 //! The compiled binary starts against a real database and broker, serves the process-state
 //! endpoints, takes SIGTERM and stops cleanly, refuses to start without the public-capture
-//! credential, leaves readiness the moment a bus task stops, and follows the health of the outbox
-//! relay without stopping it.
+//! credential, serves while the broker is down, and leaves readiness without stopping while a bus
+//! task or the outbox relay does not work.
 
 #![allow(
     clippy::expect_used,
@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream;
-use support::{ACK_SUBJECT, Answer, removal_envelope};
+use ratatoskr_x::bus::ACKS_SUBJECT;
+use support::{Answer, removal_envelope};
 use x_persistence::test_support::TestDatabase;
 
 mod support;
@@ -140,6 +141,7 @@ async fn provision(client: async_nats::Client, consumer: &str) -> jetstream::str
                 durable_name: Some(consumer.to_owned()),
                 filter_subject: "cmd.x.capture.requested.v1".to_owned(),
                 ack_policy: jetstream::consumer::AckPolicy::Explicit,
+                ack_wait: Duration::from_secs(30),
                 ..jetstream::consumer::pull::Config::default()
             },
         )
@@ -256,6 +258,32 @@ fn spawn_service(database: &TestDatabase, broker: &Broker, port: u16, with_token
     command.spawn().expect("the binary launches")
 }
 
+/// Waits until `/health/ready` answers with `status` and returns the response.
+fn wait_for_readiness(port: u16, status: u16) -> String {
+    let started = Instant::now();
+    loop {
+        let response = http_get(port, "/health/ready");
+        if response.starts_with(&format!("HTTP/1.1 {status}")) {
+            return response;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "readiness never answered {status}:\n{response}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Sends SIGTERM and expects a clean end.
+fn terminate(mut child: Child) {
+    Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("SIGTERM is delivered");
+    let status = wait_for_exit(&mut child, Duration::from_secs(30)).expect("the service stops");
+    assert!(status.success(), "graceful shutdown exits zero: {status:?}");
+}
+
 fn broker(label: &str) -> Broker {
     let suffix = uuid::Uuid::now_v7().simple();
     Broker {
@@ -286,11 +314,13 @@ async fn service_serves_health_endpoints_until_sigterm() {
         live.contains("\"live\""),
         "liveness reports its state:\n{live}"
     );
-    let ready = http_get(port, "/health/ready");
-    assert!(
-        ready.starts_with("HTTP/1.1 200") && ready.contains("\"bus\""),
-        "readiness names the bus check:\n{ready}"
-    );
+    let ready = wait_for_readiness(port, 200);
+    for check in ["lifecycle", "bus", "outbox", "public_capture"] {
+        assert!(
+            ready.contains(&format!("\"{check}\"")),
+            "readiness names the {check} check:\n{ready}"
+        );
+    }
 
     let version = http_get(port, "/version");
     assert!(
@@ -415,48 +445,63 @@ async fn a_bus_without_the_public_capture_credential_exits_with_a_configuration_
 }
 
 #[tokio::test]
-async fn readiness_goes_false_when_a_bus_task_stops() {
+async fn the_service_serves_and_waits_while_the_broker_is_down() {
+    let database = TestDatabase::create().await.expect("a disposable database");
+    let mut broker = broker("no_broker");
+    broker.nats_url = format!("nats://{HOST}:{}", free_port());
+    broker.files();
+    let port = free_port();
+    let child = spawn_service(&database, &broker, port, true);
+
+    assert!(wait_for_port(port), "the service starts listening");
+    let started = Instant::now();
+    loop {
+        let ready = http_get(port, "/health/ready");
+        assert!(ready.starts_with("HTTP/1.1 503"), "{ready}");
+        if ready.contains(r#"{"name":"bus","ready":false,"reason":"disconnected"}"#) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(15), "{ready}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(http_get(port, "/health/live").starts_with("HTTP/1.1 200"));
+
+    terminate(child);
+    database
+        .cleanup()
+        .await
+        .expect("cleanup drops the database");
+    broker.cleanup();
+}
+
+#[tokio::test]
+async fn a_bus_task_that_stops_withdraws_readiness_and_starts_again() {
     let database = TestDatabase::create().await.expect("a disposable database");
     let broker = broker("lifecycle");
     let commands = provision(connect_anonymous(&broker.nats_url).await, &broker.consumer).await;
     broker.files();
     let port = free_port();
-    let mut child = spawn_service(&database, &broker, port, true);
-
+    let child = spawn_service(&database, &broker, port, true);
     assert!(wait_for_port(port), "the service starts listening");
-    let ready = Instant::now();
-    while try_status(port, "/health/ready").as_deref() != Some("HTTP/1.1 200 OK") {
-        assert!(
-            ready.elapsed() < Duration::from_secs(15),
-            "the service becomes ready"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_readiness(port, 200);
 
-    // Deleting the Edge-provisioned durable stops the command consumer.
     commands
         .delete_consumer(&broker.consumer)
         .await
         .expect("the durable is deleted");
-
-    let flipped = Instant::now();
-    loop {
-        match try_status(port, "/health/ready").as_deref() {
-            Some("HTTP/1.1 503 Service Unavailable") => break,
-            _ => assert!(
-                flipped.elapsed() < Duration::from_secs(20),
-                "readiness never went false after the consumer stopped"
-            ),
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let status = wait_for_exit(&mut child, Duration::from_secs(30))
-        .expect("the service exits after a bus task stopped");
+    let failed = wait_for_readiness(port, 503);
     assert!(
-        !status.success(),
-        "a stopped bus task is a failure exit, got {status:?}"
+        failed.contains(&format!(
+            r#"{{"name":"{}","ready":false,"reason":"restarting"}}"#,
+            broker.consumer
+        )),
+        "{failed}"
     );
 
+    provision(connect_anonymous(&broker.nats_url).await, &broker.consumer).await;
+    wait_for_readiness(port, 200);
+
+    terminate(child);
     database
         .cleanup()
         .await
@@ -573,15 +618,13 @@ impl Drop for AuthorizedBroker {
 /// Backs every unpublished outbox row off to "now", as if its backoff had elapsed, and returns
 /// the highest attempt count and whether one row is still unpublished.
 async fn outbox_progress(database: &TestDatabase) -> (i32, bool) {
-    sqlx::query(
-        "update x_archive.outbox_events set next_attempt_at = now() where published_at is null",
-    )
-    .execute(database.database.pool())
-    .await
-    .expect("the backoff is cleared");
+    sqlx::query("update x_archive.outbox set next_attempt_at = now() where published_at is null")
+        .execute(database.database.pool())
+        .await
+        .expect("the backoff is cleared");
     sqlx::query_as(
         "select coalesce(max(attempt_count), 0), bool_or(published_at is null) \
-           from x_archive.outbox_events",
+           from x_archive.outbox",
     )
     .fetch_one(database.database.pool())
     .await
@@ -616,19 +659,12 @@ async fn readiness_follows_the_relay() {
     let mut child = spawn_service(&database, &broker, port, true);
 
     assert!(wait_for_port(port), "the service starts listening");
-    let ready = Instant::now();
-    while try_status(port, "/health/ready").as_deref() != Some("HTTP/1.1 200 OK") {
-        assert!(
-            ready.elapsed() < Duration::from_secs(15),
-            "the service becomes ready"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_readiness(port, 200);
 
     // A captured fact the X identity is not allowed to publish: the broker never acknowledges it.
     sqlx::query(
-        "insert into x_archive.outbox_events (id, aggregate, event_type, payload) \
-         values ($1, 'social_source:x', 'social.source.captured.v1', '{}'::jsonb)",
+        "insert into x_archive.outbox (message_id, subject, payload) \
+         values ($1, 'evt.social.source.captured.v1', '{}'::jsonb)",
     )
     .bind(uuid::Uuid::now_v7())
     .execute(database.database.pool())
@@ -676,12 +712,7 @@ async fn readiness_follows_the_relay() {
         std::thread::sleep(Duration::from_millis(250));
     }
 
-    Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .expect("SIGTERM is delivered");
-    let status = wait_for_exit(&mut child, Duration::from_secs(30)).expect("the service stops");
-    assert!(status.success(), "graceful shutdown exits zero: {status:?}");
+    terminate(child);
     database
         .cleanup()
         .await
@@ -745,25 +776,16 @@ async fn readiness_ignores_an_unanswered_removal_and_the_gauges_follow_it() {
     std::fs::write(&broker.seed_path, x_seed.seed().expect("a seed")).expect("the seed is written");
     std::fs::write(&broker.token_path, "app-only-smoke-token\n").expect("the token is written");
     let port = free_port();
-    let mut child = spawn_service(&database, &broker, port, true);
+    let child = spawn_service(&database, &broker, port, true);
     assert!(wait_for_port(port), "the service starts listening");
-    let started = Instant::now();
-    while try_status(port, "/health/ready").as_deref() != Some("HTTP/1.1 200 OK") {
-        assert!(
-            started.elapsed() < Duration::from_secs(15),
-            "the service becomes ready"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_readiness(port, 200);
 
     let removal = uuid::Uuid::now_v7();
     sqlx::query(
-        "insert into x_archive.outbox_events (id, aggregate, event_type, payload) \
-         values ($1, $2, $3, $4::jsonb)",
+        "insert into x_archive.outbox (message_id, subject, payload) \
+         values ($1, 'evt.social.source.removed.v1', $2)",
     )
     .bind(removal)
-    .bind(format!("social_source:{removal}"))
-    .bind(support::REMOVAL)
     .bind(removal_envelope(removal))
     .execute(database.database.pool())
     .await
@@ -780,7 +802,7 @@ async fn readiness_ignores_an_unanswered_removal_and_the_gauges_follow_it() {
     );
     let (published, acknowledged): (bool, bool) = sqlx::query_as(
         "select published_at is not null, acknowledged_at is not null \
-           from x_archive.outbox_events where id = $1",
+           from x_archive.outbox where message_id = $1",
     )
     .bind(removal)
     .fetch_one(database.database.pool())
@@ -789,7 +811,7 @@ async fn readiness_ignores_an_unanswered_removal_and_the_gauges_follow_it() {
     assert!(published && !acknowledged, "published and still waiting");
 
     jetstream::new(admin)
-        .publish(ACK_SUBJECT, Answer::applied(removal).document().into())
+        .publish(ACKS_SUBJECT, Answer::applied(removal).document().into())
         .await
         .expect("the acknowledgement publishes")
         .await
@@ -800,12 +822,7 @@ async fn readiness_ignores_an_unanswered_removal_and_the_gauges_follow_it() {
         Some("HTTP/1.1 200 OK")
     );
 
-    Command::new("kill")
-        .args(["-TERM", &child.id().to_string()])
-        .status()
-        .expect("SIGTERM is delivered");
-    let status = wait_for_exit(&mut child, Duration::from_secs(30)).expect("the service stops");
-    assert!(status.success(), "graceful shutdown exits zero: {status:?}");
+    terminate(child);
     database
         .cleanup()
         .await

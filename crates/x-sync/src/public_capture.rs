@@ -14,11 +14,13 @@ use std::sync::Arc;
 use chrono::{DateTime, Duration, Utc};
 use ratatoskr_identifiers::{CommandId, OperationId, SocialSourceId, UserId};
 use ratatoskr_operation_contracts::OperationReported;
+use ratatoskr_service_runtime::{Attempt, BoxError};
 use ratatoskr_social_contracts::{
     SocialContractError, SocialSourceRemoved, SourceUnavailability, preserved_report,
     report_envelope, unavailable_report,
 };
 use sqlx::types::Uuid;
+use tokio_util::sync::CancellationToken;
 use x_budget::gate::Clock;
 use x_persistence::database::Database;
 use x_persistence::outbox::{OutboxError, enqueue_event};
@@ -162,12 +164,43 @@ impl PublicCaptureWorker {
     /// social contract cannot represent is not an error of the pass: that capture ends
     /// unavailable.
     pub async fn run_due_once(&self) -> Result<CaptureRunSummary, PublicCaptureError> {
+        self.pass(&CancellationToken::new()).await
+    }
+
+    /// Runs a pass every `interval` until the shutdown, which ends a pass after the capture that is
+    /// being resolved. The captures behind it stay queued and are due again when their lease ends.
+    ///
+    /// # Errors
+    /// As [`Self::run_due_once`]. The supervisor starts the task again.
+    pub async fn keep_resolving(
+        &self,
+        interval: std::time::Duration,
+        attempt: Attempt,
+    ) -> Result<(), BoxError> {
+        while !attempt.shutdown.is_cancelled() {
+            self.pass(&attempt.shutdown).await?;
+            attempt.component.ready();
+            let _ = attempt
+                .shutdown
+                .run_until_cancelled(tokio::time::sleep(interval))
+                .await;
+        }
+        Ok(())
+    }
+
+    async fn pass(
+        &self,
+        stop: &CancellationToken,
+    ) -> Result<CaptureRunSummary, PublicCaptureError> {
         let claimed = self.claim_due().await?;
         let mut summary = CaptureRunSummary {
             claimed: u32::try_from(claimed.len()).unwrap_or(u32::MAX),
             ..CaptureRunSummary::default()
         };
         for capture in claimed {
+            if stop.is_cancelled() {
+                break;
+            }
             match self.resolver.resolve(&capture.provider_post_id).await {
                 Ok(post) if post.provider_id == capture.provider_post_id => {
                     match self.preserve(&capture, &post).await {
@@ -311,7 +344,8 @@ impl PublicCaptureWorker {
             .await
             .map_err(PublicCaptureError::Query)?;
         lock_owner_post(&mut transaction, capture).await?;
-        let source_id = upsert_owner_source(&mut transaction, capture, post).await?;
+        let source_id =
+            upsert_owner_source(&mut transaction, capture, post, self.clock.now()).await?;
         let guarded = sqlx::query(
             "update x_archive.explicit_captures \
                 set status = 'resolved', attempts = attempts + 1, social_source_id = $2, \
@@ -424,6 +458,7 @@ async fn upsert_owner_source(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     capture: &ClaimedCapture,
     post: &PublicPost,
+    now: DateTime<Utc>,
 ) -> Result<Uuid, PublicCaptureError> {
     let facts = SourceFacts {
         provider_id: &post.provider_id,
@@ -494,14 +529,7 @@ async fn upsert_owner_source(
     .execute(&mut **transaction)
     .await
     .map_err(PublicCaptureError::Query)?;
-    queue_source_event(
-        transaction,
-        capture.owner,
-        fact,
-        snapshot,
-        capture.captured_at,
-    )
-    .await?;
+    queue_source_event(transaction, capture.owner, fact, snapshot, now).await?;
     Ok(source_id)
 }
 

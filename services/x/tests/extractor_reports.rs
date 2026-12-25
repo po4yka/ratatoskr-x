@@ -1,6 +1,6 @@
 //! Linked-article captures complete from the extractor's operation reports (XR-021 CONTRACTS.md
 //! S04 and S10): the command leaves through the relay, the report returns through the
-//! Edge-provisioned durable, and reports that are not ours are acknowledged and ignored.
+//! Edge-provisioned durable, and reports that are not ours never hold up the shared subject.
 
 #![allow(
     clippy::expect_used,
@@ -8,86 +8,18 @@
     reason = "assertions in a test binary"
 )]
 
-use std::sync::Arc;
-use std::time::Duration;
-
-use async_nats::jetstream;
-use ratatoskr_x::extractor_reports::{
-    FILTER_SUBJECT, consume_extractor_reports, ensure_reports_consumer,
-};
-use x_capture::relay::{JetStreamPublisher, OutboxRelay};
+use ratatoskr_x::bus::{REPORTS_DURABLE, REPORTS_SUBJECT};
+use support::{Bus, COMMANDS_STREAM, wait_for};
 use x_persistence::database::Database;
-use x_persistence::outbox::ResendPolicy;
-use x_persistence::test_support::TestDatabase;
+use x_persistence::removal_acknowledgement::ResendPolicy;
 use x_sync::ArticleCaptureService;
 
-/// Removals are not acknowledged in this test, so the resend schedule only has to exist.
-fn resend_policy() -> ResendPolicy {
-    ResendPolicy::new(Duration::from_mins(10), Duration::from_hours(6))
-}
-
-struct Fixture {
-    test: TestDatabase,
-    context: jetstream::Context,
-    events: jetstream::stream::Stream,
-    durable: String,
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the integration binary chooses its isolated JetStream endpoint"
-)]
-fn nats_url() -> String {
-    std::env::var("X_TEST_NATS_URL").unwrap_or_else(|_| "nats://127.0.0.1:14224".to_owned())
-}
-
-async fn fixture() -> Fixture {
-    let test = TestDatabase::create().await.expect("a disposable database");
-    let context = jetstream::new(
-        async_nats::connect(nats_url())
-            .await
-            .expect("the test broker connects"),
-    );
-    for (name, subject) in [
-        ("ratatoskr_commands", "cmd.>"),
-        ("ratatoskr_events", "evt.>"),
-    ] {
-        context
-            .get_or_create_stream(jetstream::stream::Config {
-                name: name.to_owned(),
-                subjects: vec![subject.to_owned()],
-                ..jetstream::stream::Config::default()
-            })
-            .await
-            .expect("the stream exists");
-    }
-    let events = context
-        .get_stream("ratatoskr_events")
-        .await
-        .expect("the events stream");
-    let durable = format!("x_extractor_reports_{}", uuid::Uuid::now_v7().simple());
-    events
-        .create_consumer(jetstream::consumer::pull::Config {
-            durable_name: Some(durable.clone()),
-            filter_subject: FILTER_SUBJECT.to_owned(),
-            ack_policy: jetstream::consumer::AckPolicy::Explicit,
-            ack_wait: Duration::from_secs(30),
-            deliver_policy: jetstream::consumer::DeliverPolicy::New,
-            ..jetstream::consumer::pull::Config::default()
-        })
-        .await
-        .expect("Edge provisions the durable");
-    Fixture {
-        test,
-        context,
-        events,
-        durable,
-    }
-}
+mod support;
 
 /// An account, a social source and a queued article capture; returns the capture and its owner.
-async fn queued_article_capture(test: &TestDatabase) -> (uuid::Uuid, String, uuid::Uuid) {
-    let account = test
+async fn queued_article_capture(bus: &Bus) -> (uuid::Uuid, String, uuid::Uuid) {
+    let account = bus
+        .test
         .seed_account("extractor-report-owner")
         .await
         .expect("the account seeds");
@@ -95,7 +27,7 @@ async fn queued_article_capture(test: &TestDatabase) -> (uuid::Uuid, String, uui
         "insert into x_archive.users (provider_id, parser_version) \
          values ('report-author', 1) returning id",
     )
-    .fetch_one(test.database.pool())
+    .fetch_one(bus.database().pool())
     .await
     .expect("the author seeds");
     let post: uuid::Uuid = sqlx::query_scalar(
@@ -103,7 +35,7 @@ async fn queued_article_capture(test: &TestDatabase) -> (uuid::Uuid, String, uui
          values ('report-post', $1, 1) returning id",
     )
     .bind(author)
-    .fetch_one(test.database.pool())
+    .fetch_one(bus.database().pool())
     .await
     .expect("the post seeds");
     let source: uuid::Uuid = sqlx::query_scalar(
@@ -114,10 +46,10 @@ async fn queued_article_capture(test: &TestDatabase) -> (uuid::Uuid, String, uui
     )
     .bind(account)
     .bind(post)
-    .fetch_one(test.database.pool())
+    .fetch_one(bus.database().pool())
     .await
     .expect("the source seeds");
-    ArticleCaptureService::new(test.database.clone())
+    ArticleCaptureService::new(bus.database().clone())
         .capture_expanded_links(account, source, &["https://example.test/report".to_owned()])
         .await
         .expect("the article capture is queued");
@@ -126,7 +58,7 @@ async fn queued_article_capture(test: &TestDatabase) -> (uuid::Uuid, String, uui
          from x_archive.article_captures capture \
          join x_archive.accounts account on account.id = capture.account_id",
     )
-    .fetch_one(test.database.pool())
+    .fetch_one(bus.database().pool())
     .await
     .expect("the capture is readable");
     (capture, correlation, owner)
@@ -166,36 +98,6 @@ fn extractor_report(
     .to_string()
 }
 
-async fn publish(context: &jetstream::Context, document: String) {
-    context
-        .publish(FILTER_SUBJECT, document.into_bytes().into())
-        .await
-        .expect("the report publishes")
-        .await
-        .expect("JetStream stores the report");
-}
-
-async fn wait_until<F, Fut>(what: &str, mut condition: F)
-where
-    F: FnMut() -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while !condition().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
-async fn durable_info(
-    events: &jetstream::stream::Stream,
-    durable: &str,
-) -> jetstream::consumer::Info {
-    let mut consumer: jetstream::consumer::Consumer<jetstream::consumer::pull::Config> =
-        events.get_consumer(durable).await.expect("the durable");
-    consumer.info().await.expect("consumer info").clone()
-}
-
 async fn capture_state(database: &Database) -> String {
     sqlx::query_scalar("select state from x_archive.article_captures")
         .fetch_one(database.pool())
@@ -205,179 +107,72 @@ async fn capture_state(database: &Database) -> String {
 
 #[tokio::test]
 async fn a_relayed_article_capture_completes_from_the_extractor_report() {
-    let fixture = fixture().await;
-    let (capture, correlation, owner) = queued_article_capture(&fixture.test).await;
-    let relay = OutboxRelay::new(
-        fixture.test.database.clone(),
-        Arc::new(JetStreamPublisher::new(fixture.context.clone())),
-        resend_policy(),
-    );
-    let relayed = relay.run_once().await.expect("the relay pass completes");
-    assert_eq!(
-        relayed.published, 1,
-        "the article command left through the relay"
-    );
-
-    let database = fixture.test.database.clone();
-    let context = fixture.context.clone();
-    let durable = fixture.durable.clone();
-    let consumer = tokio::spawn(async move {
-        consume_extractor_reports(
-            &context,
-            &database,
-            "ratatoskr_events",
-            &durable,
-            std::future::pending(),
-        )
+    let bus = Bus::start().await;
+    let (capture, correlation, owner) = queued_article_capture(&bus).await;
+    let worker = bus.run(ResendPolicy::default());
+    let mut commands = bus
+        .edge
+        .get_stream(COMMANDS_STREAM)
         .await
-    });
-    // A report from another producer, one for an unknown operation, and garbage come first: all
-    // are acknowledged and ignored, and none of them stops the consumer.
-    publish(
-        &fixture.context,
-        extractor_report(capture, &correlation, owner, capture)
-            .replace("ratatoskr-extractor", "ratatoskr-instagram"),
-    )
+        .expect("the command stream");
+    wait_for("the article command in the stream", async || {
+        let info = commands.info().await.expect("the stream has info");
+        info.state.messages == 1
+    })
     .await;
+
+    // A report of another producer, one for an unknown operation, and garbage come first.
+    let foreign = extractor_report(capture, &correlation, owner, capture)
+        .replace("ratatoskr-extractor", "ratatoskr-instagram");
     let stranger = uuid::Uuid::now_v7();
-    publish(
-        &fixture.context,
-        extractor_report(
-            stranger,
-            &format!("article_capture:{stranger}"),
-            owner,
-            stranger,
-        ),
-    )
-    .await;
-    publish(&fixture.context, "not json at all".to_owned()).await;
-    publish(
-        &fixture.context,
-        extractor_report(capture, &correlation, owner, capture),
-    )
-    .await;
-
-    let database = fixture.test.database.clone();
-    wait_until("the capture completes", || {
-        let database = database.clone();
-        async move { capture_state(&database).await == "completed" }
-    })
-    .await;
-    wait_until("every report is acknowledged", || {
-        let (events, durable) = (fixture.events.clone(), fixture.durable.clone());
-        async move {
-            let info = durable_info(&events, &durable).await;
-            info.num_pending == 0 && info.num_ack_pending == 0
-        }
-    })
-    .await;
-    assert!(!consumer.is_finished(), "the consumer keeps running");
-
-    consumer.abort();
-    let _ = consumer.await;
-    fixture
-        .events
-        .delete_consumer(&fixture.durable)
-        .await
-        .expect("test durable cleanup");
-    fixture
-        .test
-        .cleanup()
-        .await
-        .expect("cleanup drops the database");
-}
-
-#[tokio::test]
-async fn a_database_failure_leaves_the_report_unacknowledged_for_redelivery() {
-    let fixture = fixture().await;
-    let (capture, correlation, owner) = queued_article_capture(&fixture.test).await;
-    let database = fixture.test.database.clone();
-    let context = fixture.context.clone();
-    let durable = fixture.durable.clone();
-    // Closing the pool makes every query fail: the report must be negatively acknowledged.
-    database.pool().close().await;
-    let consumer = tokio::spawn(async move {
-        consume_extractor_reports(
-            &context,
-            &database,
-            "ratatoskr_events",
-            &durable,
-            std::future::pending(),
-        )
-        .await
-    });
-    publish(
-        &fixture.context,
-        extractor_report(capture, &correlation, owner, capture),
-    )
-    .await;
-
-    wait_until("the report is delivered and not acknowledged", || {
-        let (events, durable) = (fixture.events.clone(), fixture.durable.clone());
-        async move {
-            let info = durable_info(&events, &durable).await;
-            info.delivered.stream_sequence > info.ack_floor.stream_sequence
-        }
-    })
-    .await;
-    assert!(
-        !consumer.is_finished(),
-        "a database failure does not stop the consumer"
+    let unknown = extractor_report(
+        stranger,
+        &format!("article_capture:{stranger}"),
+        owner,
+        stranger,
     );
+    let mut last = 0;
+    for body in [
+        foreign,
+        unknown,
+        "not json at all".to_owned(),
+        extractor_report(capture, &correlation, owner, capture),
+    ] {
+        last = bus.publish(REPORTS_SUBJECT, body).await;
+    }
+    bus.settled(REPORTS_DURABLE, last).await;
 
-    consumer.abort();
-    let _ = consumer.await;
-    fixture
-        .events
-        .delete_consumer(&fixture.durable)
-        .await
-        .expect("test durable cleanup");
-    fixture
-        .test
-        .cleanup()
-        .await
-        .expect("cleanup drops the database");
+    assert_eq!(capture_state(bus.database()).await, "completed");
+    assert_eq!(bus.consumed(REPORTS_DURABLE, "applied").await, 1);
+    assert_eq!(bus.consumed(REPORTS_DURABLE, "skipped").await, 2);
+    worker.stop().await;
+    bus.finish().await;
 }
 
 #[tokio::test]
-async fn a_mismatched_durable_is_refused_at_startup() {
-    let fixture = fixture().await;
-    let wrong = format!("x_wrong_reports_{}", uuid::Uuid::now_v7().simple());
-    fixture
-        .events
-        .create_consumer(jetstream::consumer::pull::Config {
-            durable_name: Some(wrong.clone()),
-            filter_subject: "evt.social.source.captured.v1".to_owned(),
-            ack_policy: jetstream::consumer::AckPolicy::Explicit,
-            ack_wait: Duration::from_secs(30),
-            ..jetstream::consumer::pull::Config::default()
-        })
+async fn a_report_that_the_database_refuses_is_delivered_again() {
+    let bus = Bus::start().await;
+    let (capture, correlation, owner) = queued_article_capture(&bus).await;
+    sqlx::query("alter table x_archive.article_captures rename to article_captures_away")
+        .execute(bus.database().pool())
         .await
-        .expect("a wrong durable exists");
+        .expect("the table leaves");
+    let worker = bus.run(ResendPolicy::default());
+    let last = bus
+        .publish(
+            REPORTS_SUBJECT,
+            extractor_report(capture, &correlation, owner, capture),
+        )
+        .await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(bus.consumed(REPORTS_DURABLE, "applied").await, 0);
 
-    ensure_reports_consumer(&fixture.context, "ratatoskr_events", &fixture.durable)
+    sqlx::query("alter table x_archive.article_captures_away rename to article_captures")
+        .execute(bus.database().pool())
         .await
-        .expect("the correctly provisioned durable verifies");
-    ensure_reports_consumer(&fixture.context, "ratatoskr_events", &wrong)
-        .await
-        .expect_err("a durable with another filter is refused");
-    ensure_reports_consumer(&fixture.context, "ratatoskr_events", "x_missing_reports")
-        .await
-        .expect_err("a missing durable is refused: this client never creates one");
-
-    fixture
-        .events
-        .delete_consumer(&wrong)
-        .await
-        .expect("wrong durable cleanup");
-    fixture
-        .events
-        .delete_consumer(&fixture.durable)
-        .await
-        .expect("test durable cleanup");
-    fixture
-        .test
-        .cleanup()
-        .await
-        .expect("cleanup drops the database");
+        .expect("the table returns");
+    bus.settled(REPORTS_DURABLE, last).await;
+    assert_eq!(capture_state(bus.database()).await, "completed");
+    worker.stop().await;
+    bus.finish().await;
 }

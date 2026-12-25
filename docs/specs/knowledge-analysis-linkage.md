@@ -22,7 +22,7 @@ permission for them.
 - The inbox record and the link commit together. A redelivery, or a second completion for a linked revision, adds no
   link.
 - A completion for another owner, an unknown source, an unknown digest or a removed source is rejected. It leaves no
-  link and no applied inbox record.
+  link and no inbox record.
 
 ## Current and historical
 

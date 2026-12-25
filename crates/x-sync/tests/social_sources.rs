@@ -84,7 +84,7 @@ async fn outbox_row_is_a_complete_event_envelope() {
         .expect("the bookmark snapshot completes");
 
     let row: (uuid::Uuid, String, serde_json::Value) = sqlx::query_as(
-        "select id, aggregate, payload from x_archive.outbox_events where event_type = $1",
+        "select message_id, payload->>'aggregate_id', payload from x_archive.outbox where payload->>'event_type' = $1",
     )
     .bind(SocialSourceCaptured::EVENT_TYPE)
     .fetch_one(test.database.pool())

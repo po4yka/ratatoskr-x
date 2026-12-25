@@ -1,33 +1,29 @@
-//! The `ratatoskr-x` service binary: configuration, telemetry, database, bus workers, admin
-//! listener.
+//! The `ratatoskr-x` service binary: configuration, telemetry, database, admin listener and the
+//! supervised tasks.
+//!
+//! The admin listener answers whether or not the broker does. The tasks of the bus start with the
+//! first connection. A task that stops withdraws readiness and starts again; it never ends the
+//! process.
 
+use std::future::IntoFuture as _;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use async_nats::jetstream;
+use ratatoskr_service_runtime::{Component, Readiness, Supervisor, connect_when_up};
 use ratatoskr_x::bootstrap::BootstrapError;
-use ratatoskr_x::bus::connect_bus;
-use ratatoskr_x::deletion_acks;
-use ratatoskr_x::extractor_reports;
-use tokio::sync::watch;
-use tokio::task::JoinSet;
+use ratatoskr_x::bus::{connect_bus, spawn_bus_tasks, spawn_outbox_upkeep};
+use tokio_util::sync::CancellationToken;
 use x_budget::gate::SystemClock;
-use x_core::config::XConfig;
+use x_core::config::{BusConfig, XConfig};
 use x_http::admin::{RuntimeState, admin_router};
 use x_persistence::database::Database;
-use x_persistence::outbox::ResendPolicy;
+use x_persistence::removal_acknowledgement::ResendPolicy;
 use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker};
 
-/// How long the admin listener keeps answering `503` after a bus task stopped, so a readiness
-/// probe sees the failure before the process leaves.
-const FAILURE_GRACE: Duration = Duration::from_secs(2);
-
-/// How long the remaining bus tasks get to finish after shutdown started.
-const TASK_DRAIN: Duration = Duration::from_secs(10);
-
-/// A bus task's name and the reason it stopped, if it stopped by failing.
-type TaskExit = (&'static str, Result<(), String>);
+/// How long the listener and the tasks get to finish after the shutdown started. It is longer than
+/// the 10 s of one call to the X API, so a paid answer is still stored.
+const SHUTDOWN_WINDOW: Duration = Duration::from_secs(15);
 
 /// Reads the app-only bearer token file; the token is never logged.
 fn read_bearer_token(path: &str) -> Result<String, BootstrapError> {
@@ -39,8 +35,8 @@ fn read_bearer_token(path: &str) -> Result<String, BootstrapError> {
     Ok(token.to_owned())
 }
 
-/// Loads configuration, starts telemetry and the database, serves the admin router, and drains
-/// on SIGINT, SIGTERM or the first stopped bus task. Every failure returns through one typed path.
+/// Loads configuration, starts telemetry and the database, serves the admin router beside the
+/// supervised tasks, and drains on SIGINT or SIGTERM. Every failure returns through one typed path.
 ///
 /// # Errors
 /// Returns the failing subsystem's typed error; the caller maps it to an exit status.
@@ -62,103 +58,70 @@ async fn run() -> Result<(), BootstrapError> {
 
     let database = Database::connect(&config.database.url, config.database.max_connections).await?;
     database.apply_schema().await?;
-
-    let nats_client = connect_bus(&config.bus).await?;
-    let context = jetstream::new(nats_client.clone());
-    verify_durables(&config, &context).await?;
-
-    let state = Arc::new(RuntimeState::new());
-    state.mark_database_ready();
-    let (stop_tx, stop_rx) = watch::channel(false);
-    // Before the tasks start: the relay reports its health from its own task from then on.
-    state.set_bus_ready(true);
-    let tasks = spawn_bus_tasks(
-        &config,
-        &database,
-        &context,
-        &bearer_token,
-        &stop_rx,
-        &state,
-    )?;
-
+    let worker = capture_worker(&config, &database, &bearer_token)?;
     let listener = tokio::net::TcpListener::bind(&config.admin.listen_addr)
         .await
         .map_err(BootstrapError::Listener)?;
-    state.set_ready();
+
+    let readiness = Readiness::new();
+    let bus = readiness.component("bus");
+    let state = Arc::new(RuntimeState::new(readiness.clone()));
+    let stop = CancellationToken::new();
+    let mut tasks = Supervisor::new(readiness, stop.clone());
+    let resend = ResendPolicy::new(
+        Duration::from_secs(config.tombstone.resend_after_seconds),
+        Duration::from_secs(config.tombstone.resend_cap_seconds),
+    );
+    spawn_outbox_upkeep(&mut tasks, &database, resend);
+    let interval = Duration::from_secs(config.public_capture.poll_interval_seconds);
+    tasks.spawn("public_capture", move |attempt| {
+        let worker = worker.clone();
+        async move { worker.keep_resolving(interval, attempt).await }
+    });
+    state.mark_started();
     tracing::info!(addr = %config.admin.listen_addr, "the admin listener is bound");
 
     let app = admin_router(Arc::clone(&state), move || render_handle.render());
-    let tasks = Arc::new(tokio::sync::Mutex::new(tasks));
-    let failure: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let shutdown = {
-        let state = Arc::clone(&state);
-        let tasks = Arc::clone(&tasks);
-        let failure = Arc::clone(&failure);
-        async move {
-            tokio::select! {
-                () = wait_for_signal() => {}
-                exit = next_exit(&tasks) => {
-                    // Any bus task returning before shutdown is a fault: never stay ready.
-                    state.mark_bus_stopped();
-                    let reason = describe_exit(exit);
-                    tracing::error!(%reason, "a bus task stopped; shutting down");
-                    if let Ok(mut slot) = failure.lock() {
-                        *slot = Some(reason);
-                    }
-                    tokio::time::sleep(FAILURE_GRACE).await;
-                }
-            }
-            state.begin_drain();
-            let _ = stop_tx.send(true);
-            tracing::info!("shutdown started");
+    let server = axum::serve(listener, app)
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .into_future();
+    tokio::pin!(server);
+    let stopped = tokio::select! {
+        result = &mut server => result.map_err(BootstrapError::Listener),
+        () = wait_for_signal() => Ok(()),
+        Err(error) = run_bus_tasks(&mut tasks, &config.bus, &database, &bus, &stop) => {
+            Err(BootstrapError::Bus(error))
         }
     };
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(BootstrapError::Listener)?;
-
-    drain_tasks(&tasks).await;
-    drop(nats_client);
+    // Readiness fails at once. The listener finishes its open requests and each task its unit of
+    // work within one window.
+    state.begin_drain();
+    tracing::info!("shutdown started");
+    stop.cancel();
+    let drained = tasks.drain(SHUTDOWN_WINDOW);
+    if stopped.is_ok() {
+        let (closed, drained) =
+            tokio::join!(tokio::time::timeout(SHUTDOWN_WINDOW, server), drained);
+        closed
+            .map_err(|_elapsed| BootstrapError::ListenerOpen)?
+            .map_err(BootstrapError::Listener)?;
+        drained?;
+    } else {
+        // The first failure is the one to report.
+        let _ = drained.await;
+    }
+    stopped?;
     guard.shutdown();
     tracing::info!("shutdown complete");
-    let stopped = failure.lock().ok().and_then(|slot| slot.clone());
-    stopped.map_or(Ok(()), |reason| Err(BootstrapError::BusTask(reason)))
+    Ok(())
 }
 
-/// Verifies the Edge-provisioned durables before the service reports anything.
-async fn verify_durables(
-    config: &XConfig,
-    context: &jetstream::Context,
-) -> Result<(), BootstrapError> {
-    x_capture::ensure_browser_consumer(context, &config.bus.stream_name, &config.bus.consumer_name)
-        .await
-        .map_err(|error| BootstrapError::Nats(error.to_string()))?;
-    extractor_reports::ensure_reports_consumer(
-        context,
-        &config.bus.events_stream_name,
-        extractor_reports::DURABLE,
-    )
-    .await
-    .map_err(|error| BootstrapError::Nats(error.to_string()))?;
-    deletion_acks::ensure_acks_consumer(
-        context,
-        &config.bus.events_stream_name,
-        deletion_acks::DURABLE,
-    )
-    .await
-    .map_err(|error| BootstrapError::Nats(error.to_string()))
-}
-
-/// Starts the consumers, the public capture worker and the outbox relay.
-fn spawn_bus_tasks(
+/// Builds the worker that resolves queued captures through the app-only API.
+fn capture_worker(
     config: &XConfig,
     database: &Database,
-    context: &jetstream::Context,
     bearer_token: &str,
-    stop: &watch::Receiver<bool>,
-    state: &Arc<RuntimeState>,
-) -> Result<JoinSet<TaskExit>, BootstrapError> {
+) -> Result<PublicCaptureWorker, BootstrapError> {
     // Read once; `x_core::config` already checked that the file exists and holds a certificate.
     let extra_ca = config
         .public_capture
@@ -173,7 +136,7 @@ fn spawn_bus_tasks(
         extra_ca.as_deref(),
     )
     .map_err(|error| BootstrapError::PublicCapture(error.to_string()))?;
-    let worker = PublicCaptureWorker::new(
+    Ok(PublicCaptureWorker::new(
         database.clone(),
         Arc::new(resolver),
         Arc::new(SystemClock),
@@ -181,145 +144,24 @@ fn spawn_bus_tasks(
             config.public_capture.max_attempts,
             config.public_capture.batch_size,
         ),
-    );
-    let relay = x_capture::relay::OutboxRelay::new(
-        database.clone(),
-        Arc::new(x_capture::relay::JetStreamPublisher::new(context.clone())),
-        ResendPolicy::new(
-            Duration::from_secs(config.tombstone.resend_after_seconds),
-            Duration::from_secs(config.tombstone.resend_cap_seconds),
-        ),
-    );
-    let poll_interval = Duration::from_secs(config.public_capture.poll_interval_seconds);
-    let mut tasks = JoinSet::new();
-
-    let (commands, stream, durable) = (
-        context.clone(),
-        config.bus.stream_name.clone(),
-        config.bus.consumer_name.clone(),
-    );
-    let (db, signal) = (database.clone(), stopped(stop));
-    tasks.spawn(async move {
-        let result =
-            x_capture::consume_browser_commands(&commands, &db, &stream, &durable, signal).await;
-        (
-            "browser_capture_consumer",
-            result.map(drop).map_err(|e| e.to_string()),
-        )
-    });
-
-    let (reports, stream) = (context.clone(), config.bus.events_stream_name.clone());
-    let (db, signal) = (database.clone(), stopped(stop));
-    tasks.spawn(async move {
-        let result = extractor_reports::consume_extractor_reports(
-            &reports,
-            &db,
-            &stream,
-            extractor_reports::DURABLE,
-            signal,
-        )
-        .await;
-        (
-            "extractor_report_consumer",
-            result.map(drop).map_err(|e| e.to_string()),
-        )
-    });
-
-    spawn_deletion_acks(&mut tasks, context, database, config, stopped(stop));
-
-    let signal = stopped(stop);
-    tasks.spawn(async move {
-        let mut signal = Box::pin(signal);
-        let result = loop {
-            if let Err(error) = worker.run_due_once().await {
-                break Err(error.to_string());
-            }
-            tokio::select! {
-                biased;
-                () = &mut signal => break Ok(()),
-                () = tokio::time::sleep(poll_interval) => {}
-            }
-        };
-        ("public_capture_worker", result)
-    });
-
-    // A relay that keeps running but cannot publish only leaves readiness; it never stops the
-    // process (CONTRACTS.md R2-03). A relay that returns is handled as any stopped bus task.
-    let (signal, state) = (stopped(stop), Arc::clone(state));
-    tasks.spawn(async move {
-        let result = relay
-            .run(signal, |healthy| state.set_bus_ready(healthy))
-            .await;
-        ("outbox_relay", result.map_err(|e| e.to_string()))
-    });
-    Ok(tasks)
+    ))
 }
 
-/// Starts the consumer of Knowledge's removal acknowledgements. Readiness never depends on
-/// Knowledge answering: this task only fails when its durable is gone or its stream ends, like
-/// every other bus task.
-fn spawn_deletion_acks(
-    tasks: &mut JoinSet<TaskExit>,
-    context: &jetstream::Context,
+/// Connects to the broker when it is up and starts the relay and the consumers, then waits for the
+/// shutdown. Until then `component` reports `disconnected`.
+async fn run_bus_tasks(
+    tasks: &mut Supervisor,
+    config: &BusConfig,
     database: &Database,
-    config: &XConfig,
-    signal: impl std::future::Future<Output = ()> + Send + 'static,
-) {
-    let (acks, db) = (context.clone(), database.clone());
-    let stream = config.bus.events_stream_name.clone();
-    tasks.spawn(async move {
-        let result = deletion_acks::consume_deletion_acks(
-            &acks,
-            &db,
-            &stream,
-            deletion_acks::DURABLE,
-            signal,
-        )
-        .await;
-        (
-            "deletion_ack_consumer",
-            result.map(drop).map_err(|e| e.to_string()),
-        )
-    });
-}
-
-/// Resolves once shutdown was requested.
-fn stopped(stop: &watch::Receiver<bool>) -> impl std::future::Future<Output = ()> + Send + 'static {
-    let mut stop = stop.clone();
-    async move {
-        let _ = stop.wait_for(|requested| *requested).await;
+    component: &Component,
+    stop: &CancellationToken,
+) -> Result<(), sqlx::Error> {
+    let connected = connect_when_up(component, stop, || Box::pin(connect_bus(config))).await;
+    if let Some(client) = connected {
+        spawn_bus_tasks(tasks, &client, database, config)?;
     }
-}
-
-/// Waits for the next bus task to return; pends forever when none is left.
-async fn next_exit(
-    tasks: &tokio::sync::Mutex<JoinSet<TaskExit>>,
-) -> Result<TaskExit, tokio::task::JoinError> {
-    match tasks.lock().await.join_next().await {
-        Some(exit) => exit,
-        None => std::future::pending().await,
-    }
-}
-
-fn describe_exit(exit: Result<TaskExit, tokio::task::JoinError>) -> String {
-    match exit {
-        Ok((name, Ok(()))) => format!("{name} returned"),
-        Ok((name, Err(error))) => format!("{name} failed: {error}"),
-        Err(error) => format!("a bus task panicked or was cancelled: {error}"),
-    }
-}
-
-/// Gives the remaining bus tasks a bounded time to finish after shutdown started.
-async fn drain_tasks(tasks: &tokio::sync::Mutex<JoinSet<TaskExit>>) {
-    let mut tasks = tasks.lock().await;
-    let finished = tokio::time::timeout(TASK_DRAIN, async {
-        while tasks.join_next().await.is_some() {}
-    })
-    .await;
-    if finished.is_err() {
-        tracing::warn!("bus tasks did not stop in time; aborting them");
-        tasks.abort_all();
-    }
+    stop.cancelled().await;
+    Ok(())
 }
 
 /// Resolves on SIGINT or SIGTERM.

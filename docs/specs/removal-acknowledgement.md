@@ -5,37 +5,33 @@ The events stream drops its oldest messages, so a deletion that is sent once can
 
 ## Resend
 
-- When the relay marks a removal published, it sets `next_resend_at` to the publish time plus the resend
-  delay. A row of any other type gets no `next_resend_at` and is never sent again.
-- A pass selects each removal that is published, has no `acknowledged_at`, and whose `next_resend_at` and
-  `next_attempt_at` are due. It publishes the stored bytes unchanged with the row id as `Nats-Msg-Id`.
-- After the broker accepts the copy, `resend_count` grows by one and `next_resend_at` becomes now plus the
-  smaller of the cap and the delay times two to the power of the previous `resend_count`. The resend never
-  stops because of the count. `x_tombstone_resent_total` counts the copies.
-- A refused copy follows the normal failure backoff through `next_attempt_at`. It changes neither
-  `published_at`, `resend_count` nor `next_resend_at`.
-- An unacknowledged removal has no effect on relay health.
+- A removal is due when it is published, not acknowledged, and was published longer ago than its wait. The wait is
+  the resend delay before the first and the second copy, and doubles after each later copy up to the cap.
+- The task `outbox_upkeep` makes a due removal unpublished every second, and the [relay](outbox-relay.md) sends the
+  same document again with the same `Nats-Msg-Id`. The resend never stops because of the count.
+- `resend_count` and `x_tombstone_resent_total` count the copies when they are queued. A row of any other subject is
+  never sent again.
+- A copy that the broker refuses is retried like any other message, and then also counts for the health of the relay.
 - The database refuses to delete a removal that Knowledge has not acknowledged, whatever statement asks.
 
 ## Acknowledgement
 
-- The service consumes `evt.knowledge.deletion.acknowledged.v1` through the durable
-  `ratatoskr_x_deletion_acks`, which Edge provisions. The consumer refuses to start when the durable has
-  another filter or an ack wait other than 30 seconds.
+- The service consumes `evt.knowledge.deletion.acknowledged.v1` through the durable `ratatoskr_x_deletion_acks`,
+  which Edge provisions.
 - The acknowledgement names the removal in `acknowledged_event_id`. When that is a removal row of the same
   tenant, the service sets `acknowledged_at` and `ack_outcome` (`applied` or `refused`) once, and the resend
-  ends.
-- `refused` also writes an ERROR log line without content and adds one to `x_tombstone_refused_total`: an
+  ends. A copy that still waits for the relay is not sent.
+- `refused` also writes an ERROR log line with ids only and adds one to `x_tombstone_refused_total`: an
   operator has to look.
-- An acknowledgement for an unknown row, a row of another tenant or an already acknowledged row changes
-  nothing and is acknowledged to the broker.
+- An acknowledgement of another family, for an unknown row, for a row of another tenant or for an acknowledged row
+  changes nothing and is acknowledged to the broker.
 - A message that cannot be decoded, has another event type or a producer other than `ratatoskr-knowledge`, or
-  carries an invalid payload is terminated. A database error is negatively acknowledged with a 2 second delay.
+  carries an invalid payload is terminated.
 
 ## Readiness and metrics
 
 Readiness does not depend on acknowledgements. `x_unacknowledged_tombstones` and
-`x_oldest_unacknowledged_tombstone_age_seconds` show how many removals wait and for how long.
+`x_oldest_unacknowledged_tombstone_age_seconds` show how many removals wait and for how long since the removal.
 
 ## Configuration
 
@@ -46,5 +42,5 @@ Readiness does not depend on acknowledgements. `x_unacknowledged_tombstones` and
 
 A value outside its range is refused at load, with every violation reported.
 
-Tests: `crates/x-capture/tests/removal_resend.rs`, `crates/x-persistence/tests/removal_ack.rs`,
+Tests: `crates/x-persistence/tests/removal_ack.rs`,
 `crates/x-persistence/tests/removal_delete_guard.rs`, `services/x/tests/deletion_acks.rs`.

@@ -19,7 +19,8 @@ mod writeback;
 pub mod test_support;
 
 pub use articles::{
-    ArticleCaptureError, ArticleCaptureService, SelectedArticleUrl, select_external_expanded_urls,
+    ArticleCaptureError, ArticleCaptureService, ExtractorReportHandler, SelectedArticleUrl,
+    select_external_expanded_urls,
 };
 pub use compliance::{
     ComplianceAvailability, ComplianceObservation, ComplianceRevalidationError,

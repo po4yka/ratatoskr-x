@@ -4,15 +4,20 @@ use std::collections::HashSet;
 
 use chrono::Utc;
 use ratatoskr_document_contracts::{CaptureUrl, ContentCaptureRequested};
-use ratatoskr_event_envelope::{EventEnvelope, EventPayload as _};
+use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_identifiers::{ContentDigest, DigestAlgorithm, DigestHex, Extensions, OperationId};
 use ratatoskr_operation_contracts::{OperationReported, OperationStatus};
+use ratatoskr_service_runtime::{BoxError, Handler, Incoming, Outcome};
 use sha2::{Digest as _, Sha256};
+use sqlx::PgTransaction;
 use sqlx::types::Uuid;
 use x_persistence::database::Database;
 
 use crate::envelopes::{EnvelopeFacts, QueueError, entity, queue_command};
 use crate::social_sources::lower_hex;
+
+/// The producer of the operation reports about article captures.
+const EXTRACTOR: &str = "ratatoskr-extractor";
 
 /// A selected external URL together with its conservative canonical form.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +28,7 @@ pub struct SelectedArticleUrl {
     pub normalized_url: String,
 }
 
-/// Persists account-scoped article-capture requests and Extractor outcomes.
+/// Persists account-scoped article-capture requests.
 #[derive(Debug, Clone)]
 pub struct ArticleCaptureService {
     database: Database,
@@ -54,55 +59,6 @@ impl ArticleCaptureService {
             .map_err(ArticleCaptureError::Query)?;
         capture_expanded_links_in_transaction(&mut transaction, account_id, social_source_id, urls)
             .await?;
-        transaction
-            .commit()
-            .await
-            .map_err(ArticleCaptureError::Query)?;
-        Ok(())
-    }
-
-    /// Consumes one Extractor operation report for a linked-article capture.
-    ///
-    /// # Errors
-    /// Returns an error when the report cannot be validated or persisted.
-    pub async fn consume_extractor_operation_report(
-        &self,
-        serialized_event: &str,
-    ) -> Result<(), ArticleCaptureError> {
-        let outcome = decode_extractor_outcome(serialized_event)?;
-
-        let mut transaction = self
-            .database
-            .pool()
-            .begin()
-            .await
-            .map_err(ArticleCaptureError::Query)?;
-        let capture: Option<(Uuid, Uuid)> = sqlx::query_as(
-            "select capture.id, account.internal_user_id from x_archive.article_captures capture \
-             join x_archive.accounts account on account.id = capture.account_id \
-             where capture.correlation_id = $1",
-        )
-        .bind(&outcome.correlation_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(ArticleCaptureError::Query)?;
-        let Some((capture_id, owner_id)) = capture else {
-            return Err(ArticleCaptureError::InvalidOutcome);
-        };
-        if !outcome.belongs_to(capture_id, owner_id) {
-            return Err(ArticleCaptureError::InvalidOutcome);
-        }
-
-        if !claim_outcome_inbox(&mut transaction, &outcome, serialized_event).await? {
-            transaction
-                .commit()
-                .await
-                .map_err(ArticleCaptureError::Query)?;
-            return Ok(());
-        }
-
-        complete_capture(&mut transaction, capture_id, &outcome).await?;
-
         transaction
             .commit()
             .await
@@ -215,127 +171,110 @@ async fn queue_article_command(
     Ok(())
 }
 
-struct ExtractorOutcome {
-    event_id: String,
-    correlation_id: String,
-    operation_id: String,
-    tenant_id: String,
-    document_id: String,
-    document_ir_blob: serde_json::Value,
+/// Ends the linked-article captures from the operation reports of the Extractor.
+///
+/// Every producer reports on the same subject, so a report that is not about a capture of this
+/// service is skipped. A report of the Extractor that breaks its contract is rejected.
+#[derive(Debug, Clone, Copy)]
+pub struct ExtractorReportHandler;
+
+impl Handler for ExtractorReportHandler {
+    async fn handle(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        message: &Incoming,
+    ) -> Result<Outcome, BoxError> {
+        let Ok(envelope) = EventEnvelope::from_json(&message.payload) else {
+            return Ok(Outcome::Rejected);
+        };
+        if envelope.producer.as_str() != EXTRACTOR {
+            return Ok(Outcome::Skipped);
+        }
+        let Ok(report) = envelope.payload_as::<OperationReported>() else {
+            return Ok(Outcome::Rejected);
+        };
+        let ended = match report.status {
+            OperationStatus::Succeeded | OperationStatus::PartiallySucceeded => {
+                let Some(document) = Document::of(&report) else {
+                    return Ok(Outcome::Rejected);
+                };
+                Some(document)
+            }
+            OperationStatus::Failed | OperationStatus::Cancelled => None,
+            _ => return Ok(Outcome::Skipped),
+        };
+        Ok(
+            if end_capture(transaction, &envelope, &report, ended).await? {
+                Outcome::Applied
+            } else {
+                Outcome::Skipped
+            },
+        )
+    }
 }
 
-impl ExtractorOutcome {
-    fn belongs_to(&self, capture_id: Uuid, owner_id: Uuid) -> bool {
-        self.operation_id == capture_id.to_string() && self.tenant_id == format!("user:{owner_id}")
-    }
+/// The document that a report names.
+struct Document {
+    id: Uuid,
+    ir_blob: serde_json::Value,
 }
 
-fn decode_extractor_outcome(
-    serialized_event: &str,
-) -> Result<ExtractorOutcome, ArticleCaptureError> {
-    let envelope: EventEnvelope =
-        serde_json::from_str(serialized_event).map_err(|_| ArticleCaptureError::InvalidOutcome)?;
-    if envelope.producer.to_string() != "ratatoskr-extractor" {
-        return Err(ArticleCaptureError::InvalidOutcome);
-    }
-    let report: OperationReported = envelope
-        .payload_as()
-        .map_err(|_| ArticleCaptureError::InvalidOutcome)?;
-    if report.status != OperationStatus::Succeeded {
-        return Err(ArticleCaptureError::InvalidOutcome);
-    }
-    let result = report
-        .results
-        .iter()
-        .find(|result| result.result_kind.as_str() == "content.document")
-        .filter(|result| result.target.kind().as_str() == "document")
-        .filter(|result| result.target.as_uuid().is_some())
-        .filter(|result| {
-            result
-                .blob
-                .as_ref()
-                .is_some_and(|blob| blob.owner_service.as_str() == "ratatoskr-extractor")
-        })
-        .ok_or(ArticleCaptureError::InvalidOutcome)?;
-    let document_id = result
-        .target
-        .as_uuid()
-        .ok_or(ArticleCaptureError::InvalidOutcome)?
-        .to_string();
-    let document_ir_blob = serde_json::to_value(
-        result
+impl Document {
+    /// The `content.document` result with a Document IR blob that the Extractor owns.
+    fn of(report: &OperationReported) -> Option<Self> {
+        let result = report
+            .results
+            .iter()
+            .find(|result| result.result_kind.as_str() == "content.document")
+            .filter(|result| result.target.kind().as_str() == "document")?;
+        let blob = result
             .blob
             .as_ref()
-            .ok_or(ArticleCaptureError::InvalidOutcome)?,
-    )
-    .map_err(|_| ArticleCaptureError::InvalidOutcome)?;
-    let tenant_id = envelope
-        .tenant_id
-        .as_ref()
-        .map(ToString::to_string)
-        .ok_or(ArticleCaptureError::InvalidOutcome)?;
-
-    Ok(ExtractorOutcome {
-        event_id: envelope.event_id.to_string(),
-        correlation_id: envelope.correlation_id.to_wire(),
-        operation_id: report.operation_id.to_string(),
-        tenant_id,
-        document_id,
-        document_ir_blob,
-    })
-}
-
-async fn claim_outcome_inbox(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    outcome: &ExtractorOutcome,
-    serialized_event: &str,
-) -> Result<bool, ArticleCaptureError> {
-    let applied: Option<Uuid> = sqlx::query_scalar(
-        "insert into x_archive.inbox_events (source, event_type, event_id, payload, consumed_at) \
-         values ('ratatoskr-extractor', $1, $2, $3::jsonb, now()) \
-         on conflict (event_id) do nothing returning id",
-    )
-    .bind(OperationReported::EVENT_TYPE)
-    .bind(&outcome.event_id)
-    .bind(serialized_event)
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(ArticleCaptureError::Query)?;
-    Ok(applied.is_some())
-}
-
-async fn complete_capture(
-    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    capture_id: Uuid,
-    outcome: &ExtractorOutcome,
-) -> Result<(), ArticleCaptureError> {
-    let updated = sqlx::query(
-        "update x_archive.article_captures set state = 'completed', document_id = $2, \
-         document_ir_blob = $3::jsonb, completed_at = now(), updated_at = now() \
-         where id = $1 and state = 'requested'",
-    )
-    .bind(capture_id)
-    .bind(&outcome.document_id)
-    .bind(outcome.document_ir_blob.to_string())
-    .execute(&mut **transaction)
-    .await
-    .map_err(ArticleCaptureError::Query)?;
-    if updated.rows_affected() != 1 {
-        return Err(ArticleCaptureError::InvalidOutcome);
+            .filter(|blob| blob.owner_service.as_str() == EXTRACTOR)?;
+        Some(Self {
+            id: result.target.as_uuid()?,
+            ir_blob: serde_json::to_value(blob).ok()?,
+        })
     }
-    Ok(())
 }
 
-/// Linked-article capture or outcome projection failure.
+/// Ends the capture that `report` is about: `completed` with a document, `failed` without one.
+/// Returns whether a waiting capture of that operation, correlation and tenant existed.
+async fn end_capture(
+    transaction: &mut PgTransaction<'_>,
+    envelope: &EventEnvelope,
+    report: &OperationReported,
+    document: Option<Document>,
+) -> Result<bool, sqlx::Error> {
+    let Some(tenant) = envelope.tenant_id else {
+        return Ok(false);
+    };
+    let (id, blob) = document.map_or((None, None), |document| {
+        (Some(document.id.to_string()), Some(document.ir_blob))
+    });
+    let ended = sqlx::query(
+        "update x_archive.article_captures capture \
+            set state = case when $4::text is null then 'failed' else 'completed' end, \
+                document_id = $4, document_ir_blob = $5, completed_at = now(), updated_at = now() \
+           from x_archive.accounts account \
+          where account.id = capture.account_id and capture.id = $1 \
+            and capture.correlation_id = $2 and account.internal_user_id = $3 \
+            and capture.state = 'requested'",
+    )
+    .bind(report.operation_id.0)
+    .bind(envelope.correlation_id.to_wire())
+    .bind(tenant.user_id().0)
+    .bind(id)
+    .bind(blob)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(ended.rows_affected() == 1)
+}
+
+/// A linked article could not be requested.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ArticleCaptureError {
-    /// The inbound event is not a validated Extractor document result for this capture.
-    #[error("the extractor outcome is invalid for this article capture")]
-    InvalidOutcome,
-    /// The source does not belong to the account or is not available.
-    #[error("the social source is unavailable for this account")]
-    SourceUnavailable,
     /// A database query failed.
     #[error("the article capture query failed")]
     Query(#[source] sqlx::Error),

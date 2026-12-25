@@ -13,12 +13,9 @@ pub enum BootstrapError {
     /// The database pool or schema application failed.
     #[error("database could not start: {0}")]
     Persistence(#[from] x_persistence::error::PersistenceError),
-    /// The broker `NKey` seed file could not be read.
-    #[error("the NATS credential could not be read")]
-    NatsSeed(#[source] std::io::Error),
-    /// The broker connection or X command consumer could not start.
-    #[error("the NATS command consumer could not start: {0}")]
-    Nats(String),
+    /// The outbox or an inbox could not be addressed.
+    #[error("the bus tasks could not start")]
+    Bus(#[source] sqlx::Error),
     /// The public-capture bearer token file could not be read.
     #[error("the public-capture bearer token could not be read")]
     BearerToken(#[source] std::io::Error),
@@ -31,12 +28,15 @@ pub enum BootstrapError {
     /// The public post resolver could not be built.
     #[error("the public post resolver could not start: {0}")]
     PublicCapture(String),
-    /// A bus task stopped before shutdown, so the service left readiness and exited.
-    #[error("a bus task stopped: {0}")]
-    BusTask(String),
-    /// The admin listener could not bind.
-    #[error("the admin listener could not bind")]
+    /// The admin listener could not bind, or it failed.
+    #[error("the admin listener failed")]
     Listener(#[source] std::io::Error),
+    /// The admin listener still had an open request at the end of the shutdown window.
+    #[error("the admin listener did not stop within the shutdown window")]
+    ListenerOpen,
+    /// A task still worked at the end of the shutdown window and was aborted.
+    #[error("the service did not stop cleanly: {0}")]
+    Drain(#[from] ratatoskr_service_runtime::DrainError),
 }
 
 impl BootstrapError {
@@ -50,11 +50,11 @@ impl BootstrapError {
             }
             Self::Telemetry(_)
             | Self::Persistence(_)
-            | Self::NatsSeed(_)
-            | Self::Nats(_)
+            | Self::Bus(_)
             | Self::PublicCapture(_)
-            | Self::BusTask(_)
-            | Self::Listener(_) => 1,
+            | Self::Listener(_)
+            | Self::ListenerOpen
+            | Self::Drain(_) => 1,
         }
     }
 

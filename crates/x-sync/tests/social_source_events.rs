@@ -123,12 +123,11 @@ async fn unchanged_observation_is_silent_and_material_change_emits_one_updated_e
         .await
         .expect("the changed bookmark snapshot completes");
 
-    let event_types: Vec<String> = sqlx::query_scalar(
-        "select event_type from x_archive.outbox_events order by created_at, id",
-    )
-    .fetch_all(test.database.pool())
-    .await
-    .expect("the outbox is readable");
+    let event_types: Vec<String> =
+        sqlx::query_scalar("select payload->>'event_type' from x_archive.outbox order by position")
+            .fetch_all(test.database.pool())
+            .await
+            .expect("the outbox is readable");
     test.cleanup().await.expect("cleanup drops the database");
 
     assert_eq!(
@@ -156,8 +155,8 @@ async fn bookmark_capture_serializes_the_pinned_social_contract_fixture() {
         .expect("the bookmark snapshot completes");
 
     let payload: Option<serde_json::Value> = sqlx::query_scalar(
-        "select payload from x_archive.outbox_events \
-         where event_type = $1 order by created_at limit 1",
+        "select payload from x_archive.outbox \
+         where payload->>'event_type' = $1 order by position limit 1",
     )
     .bind(SocialSourceCaptured::EVENT_TYPE)
     .fetch_optional(test.database.pool())

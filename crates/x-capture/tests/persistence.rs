@@ -2,11 +2,11 @@
 
 #![allow(clippy::expect_used, clippy::panic, reason = "test assertions")]
 
-use ratatoskr_event_envelope::{CommandEnvelope, EventEnvelope};
+use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_operation_contracts::{OperationReported, OperationStage, OperationStatus};
-use x_capture::{
-    CaptureCommandError, Delivery, DeliveryError, persist_browser_capture, status_id_from_permalink,
-};
+use ratatoskr_service_runtime::{Disposition, Incoming, Processor as _};
+use x_capture::{BrowserCaptureHandler, COMMAND_SUBJECT, status_id_from_permalink};
+use x_persistence::outbox;
 use x_persistence::test_support::TestDatabase;
 
 const X_COMMAND: &str = r#"{
@@ -29,23 +29,30 @@ const X_COMMAND: &str = r#"{
   }
 }"#;
 
+/// Delivers `command` once, as the durable does.
+async fn deliver(database: &TestDatabase, command: &str) -> Disposition {
+    outbox::processor(
+        &database.database,
+        "x_browser_capture",
+        BrowserCaptureHandler,
+    )
+    .expect("the processor builds")
+    .process(&Incoming::new(COMMAND_SUBJECT, command))
+    .await
+}
+
+async fn count(database: &TestDatabase, sql: &'static str) -> i64 {
+    sqlx::query_scalar(sql)
+        .fetch_one(database.database.pool())
+        .await
+        .expect("the count is readable")
+}
+
 #[tokio::test]
 async fn persists_explicit_provenance_once_for_an_at_least_once_delivery() {
     let database = TestDatabase::create().await.expect("test database");
-    let command = CommandEnvelope::from_json(X_COMMAND.as_bytes()).expect("command parses");
-
-    assert_eq!(
-        persist_browser_capture(&database.database, &command)
-            .await
-            .expect("first delivery persists"),
-        Delivery::Applied,
-    );
-    assert_eq!(
-        persist_browser_capture(&database.database, &command)
-            .await
-            .expect("second delivery reads inbox"),
-        Delivery::Duplicate,
-    );
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
 
     let record: (String, String, String, String) = sqlx::query_as(
         "select original_permalink, acquisition, saved_authority, operation_id::text \
@@ -62,26 +69,36 @@ async fn persists_explicit_provenance_once_for_an_at_least_once_delivery() {
     database.cleanup().await.expect("test database cleanup");
 }
 
+/// The inbox forgets a command after 8 days, and an operator can replay a stream.
+#[tokio::test]
+async fn a_command_that_the_inbox_has_forgotten_is_not_captured_twice() {
+    let database = TestDatabase::create().await.expect("test database");
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
+    sqlx::query("delete from x_archive.inbox")
+        .execute(database.database.pool())
+        .await
+        .expect("the inbox forgets the command");
+
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
+
+    let captures = count(
+        &database,
+        "select count(*) from x_archive.explicit_captures",
+    )
+    .await;
+    let reports = count(&database, "select count(*) from x_archive.outbox").await;
+    assert_eq!((captures, reports), (1, 1));
+    database.cleanup().await.expect("test database cleanup");
+}
+
 const OWNER: &str = "018f0000-0000-7000-8000-000000000003";
 const OPERATION: &str = "018f0000-0000-7000-8000-000000000002";
 
 #[tokio::test]
 async fn persists_the_tenant_as_owner_and_queues_the_operation() {
     let database = TestDatabase::create().await.expect("test database");
-    let command = CommandEnvelope::from_json(X_COMMAND.as_bytes()).expect("command parses");
-
-    assert_eq!(
-        persist_browser_capture(&database.database, &command)
-            .await
-            .expect("first delivery persists"),
-        Delivery::Applied,
-    );
-    assert_eq!(
-        persist_browser_capture(&database.database, &command)
-            .await
-            .expect("second delivery reads inbox"),
-        Delivery::Duplicate,
-    );
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
+    assert_eq!(deliver(&database, X_COMMAND).await, Disposition::Done);
 
     let capture: (uuid::Uuid, String, Option<String>, String, bool) = sqlx::query_as(
         "select owner, operation_id::text, provider_post_id, status, \
@@ -97,14 +114,14 @@ async fn persists_the_tenant_as_owner_and_queues_the_operation() {
     assert!(capture.4, "the capture is due immediately");
 
     let reports: Vec<(uuid::Uuid, String, serde_json::Value)> = sqlx::query_as(
-        "select id, event_type, payload from x_archive.outbox_events order by created_at, id",
+        "select message_id, subject, payload from x_archive.outbox order by position",
     )
     .fetch_all(database.database.pool())
     .await
     .expect("outbox rows");
     assert_eq!(reports.len(), 1, "redelivery adds no second report");
-    let (row_id, event_type, payload) = &reports.first().expect("the element exists");
-    assert_eq!(event_type, "platform.operation.reported.v1");
+    let (row_id, subject, payload) = &reports.first().expect("the element exists");
+    assert_eq!(subject, "evt.platform.operation.reported.v1");
     let envelope =
         EventEnvelope::from_json(payload.to_string().as_bytes()).expect("a complete envelope");
     assert_eq!(envelope.event_id.0, *row_id);
@@ -168,27 +185,22 @@ async fn a_command_without_a_tenant_is_rejected_as_missing_tenant() {
         .as_object_mut()
         .expect("the fixture is an object")
         .remove("tenant_id");
-    let command = CommandEnvelope::from_json(value.to_string().as_bytes())
-        .expect("a tenant-less command is a valid envelope");
 
-    let refusal = persist_browser_capture(&database.database, &command)
-        .await
-        .expect_err("a command without an owner is a poison command");
-    assert!(
-        matches!(
-            refusal,
-            DeliveryError::Command(CaptureCommandError::MissingTenant)
-        ),
-        "{refusal:?}"
+    assert_eq!(
+        deliver(&database, &value.to_string()).await,
+        Disposition::Reject("rejected_by_handler"),
+        "a command without an owner never succeeds"
     );
-    let rows: i64 = sqlx::query_scalar(
-        "select (select count(*) from x_archive.explicit_captures) \
-              + (select count(*) from x_archive.inbox_events)",
-    )
-    .fetch_one(database.database.pool())
-    .await
-    .expect("row count");
-    assert_eq!(rows, 0, "a refused command leaves nothing behind");
+    assert_eq!(
+        count(
+            &database,
+            "select (select count(*) from x_archive.explicit_captures) \
+                  + (select count(*) from x_archive.outbox)",
+        )
+        .await,
+        0,
+        "a refused command captures and reports nothing"
+    );
 
     database.cleanup().await.expect("test database cleanup");
 }
@@ -196,22 +208,11 @@ async fn a_command_without_a_tenant_is_rejected_as_missing_tenant() {
 #[tokio::test]
 async fn a_permalink_without_a_status_id_is_reported_unavailable() {
     let database = TestDatabase::create().await.expect("test database");
-    let command = CommandEnvelope::from_json(
-        X_COMMAND
-            .replace(
-                "https://x.com/ratatoskr/status/1",
-                "https://x.com/ratatoskr",
-            )
-            .as_bytes(),
-    )
-    .expect("command parses");
-
-    assert_eq!(
-        persist_browser_capture(&database.database, &command)
-            .await
-            .expect("an attributable command is accepted"),
-        Delivery::Applied,
+    let command = X_COMMAND.replace(
+        "https://x.com/ratatoskr/status/1",
+        "https://x.com/ratatoskr",
     );
+    assert_eq!(deliver(&database, &command).await, Disposition::Done);
 
     let capture: (String, Option<String>, bool) = sqlx::query_as(
         "select status, provider_post_id, reported_at is not null \
@@ -223,7 +224,7 @@ async fn a_permalink_without_a_status_id_is_reported_unavailable() {
     assert_eq!(capture, ("unavailable".to_owned(), None, true));
 
     let payloads: Vec<serde_json::Value> =
-        sqlx::query_scalar("select payload from x_archive.outbox_events order by created_at, id")
+        sqlx::query_scalar("select payload from x_archive.outbox order by position")
             .fetch_all(database.database.pool())
             .await
             .expect("outbox rows");
