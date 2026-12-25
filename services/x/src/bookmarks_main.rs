@@ -1,10 +1,12 @@
-//! `ratatoskr-x-bookmarks`: reads the bookmark list of a connected account through the paid X API.
+//! `ratatoskr-x-bookmarks`: connects an X account, and reads its bookmark list through the paid X
+//! API.
 
 use std::io::Write as _;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use ratatoskr_x::bookmarks::{self, BookmarkCommandError, Invocation, Report, USAGE};
+use ratatoskr_x::connect_account;
 use x_persistence::database::Database;
 
 /// The wall clock behind both clock traits.
@@ -30,6 +32,13 @@ async fn run(invocation: Invocation) -> Result<Report, BookmarkCommandError> {
     bookmarks::run(&config, &database, Arc::new(WallClock), invocation).await
 }
 
+async fn connect(user: uuid::Uuid) -> Result<Report, BookmarkCommandError> {
+    let config = x_core::config::load()?;
+    config.require_connection()?;
+    let database = Database::connect(&config.database.url, config.database.max_connections).await?;
+    connect_account::run(&config, &database, Arc::new(WallClock), user).await
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args_os()
@@ -39,11 +48,15 @@ async fn main() -> ExitCode {
     if matches!(arguments.as_slice(), [help] if help == "--help" || help == "-h") {
         return write_out(USAGE, 0);
     }
-    let Ok(invocation) = Invocation::parse(&arguments) else {
+    let outcome = if let Some(user) = connect_account::requested_user(&arguments) {
+        connect(user).await
+    } else if let Ok(invocation) = Invocation::parse(&arguments) {
+        run(invocation).await
+    } else {
         eprint!("{USAGE}");
         return ExitCode::from(64);
     };
-    match run(invocation).await {
+    match outcome {
         Ok(report) => write_out(&report.text, report.exit_code),
         Err(error) => {
             eprintln!("ratatoskr-x-bookmarks: {error}");

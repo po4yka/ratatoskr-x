@@ -14,7 +14,7 @@ Rust/Tokio pinned by `rust-toolchain.toml` (1.100.1), axum for the admin listene
 
 ## The gate
 
-Run it locally exactly as `.github/workflows/ci.yml` runs it. Integration tests need a PostgreSQL 17 cluster with ICU collation, and the `ratatoskr-x-capture` and `ratatoskr-x` suites need a NATS broker with JetStream. Start one disposable container of each and export the URLs:
+Run it locally exactly as `.github/workflows/ci.yml` runs it. Integration tests need a PostgreSQL 17 cluster with ICU collation, and the `ratatoskr-x` suite needs a NATS broker with JetStream. Start one disposable container of each and export the URLs:
 
 ```bash
 docker run -d --name ratatoskr-x-pg -p 5432:5432 \

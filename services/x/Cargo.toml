@@ -48,6 +48,7 @@ ratatoskr-x-sync = { workspace = true, features = ["test-support"] }
 ratatoskr-social-contracts.workspace = true
 wiremock.workspace = true
 nkeys = "0.6.0"
+reqwest.workspace = true
 
 [lints]
 workspace = true

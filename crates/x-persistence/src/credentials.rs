@@ -63,11 +63,11 @@ pub async fn insert_with_status(
     Ok(row.0)
 }
 
-/// Persists secret-free evidence for a bookmark-write grant that was not activated.
+/// Persists secret-free evidence for a grant that was not activated.
 ///
 /// # Errors
 /// When the observation cannot be inserted.
-pub async fn insert_rejected_write_grant(
+pub async fn insert_rejected_grant(
     db: &Database,
     account_id: sqlx::types::Uuid,
     granted_scopes: &[String],

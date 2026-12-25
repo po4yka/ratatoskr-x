@@ -8,6 +8,7 @@ starts the program by itself.
 
 | Command | Effect |
 |---|---|
+| `connect <user-uuid>` | connects the X account of a user, see [oauth-connection](oauth-connection.md#the-connect-command) |
 | `sync` | one [incremental scan](bookmark-incremental-scan.md); a second one from the newest bookmark follows after a continued scan and after a rejected token |
 | `estimate`, `full-pass` | prints the highest cost of a full pass, the days it takes and the use of today; sends nothing to X |
 | `full-pass --yes` | reads the whole list, or continues an interrupted full pass |
@@ -86,9 +87,12 @@ lists after two or three pages of 100 posts; a page size of 90 avoided that for 
 1. An X app in the X developer console, owned by the X user whose bookmarks are read. Only then can the lower "Owned
    Reads" price apply. Type: a confidential client ("Web App"), because the token request carries the client secret.
 2. OAuth 2.0 with the scopes `users.read`, `tweet.read`, `bookmark.read` and `offline.access`, and a redirect address
-   that equals `RATATOSKR__OAUTH__REDIRECT_URI` exactly.
+   that equals `RATATOSKR__OAUTH__REDIRECT_URI` exactly, for example `http://127.0.0.1:8917/callback`. X accepts
+   `http` for `127.0.0.1` and not for `localhost`. Nothing has to listen there.
 3. Credits, and a spending limit for the billing cycle in the X console. It is the only limit that X enforces itself.
-4. The keys below. Compare the first days with the usage page of the X console and correct the prices.
+4. The connection: `ratatoskr-x-bookmarks connect <user-uuid>`, see
+   [oauth-connection](oauth-connection.md#the-connect-command).
+5. The keys below. Compare the first days with the usage page of the X console and correct the prices.
 
 Keys after `RATATOSKR__LIVE_BOOKMARKS__`; money is in millionths of a US dollar:
 
@@ -108,9 +112,6 @@ Also required: `RATATOSKR__OAUTH__CLIENT_ID`, `RATATOSKR__OAUTH__CLIENT_SECRET` 
 Prices that the X documentation stated on 2026-12-24: a post $0.005, a user $0.010, and $0.001 for each resource of an
 owned read, which includes this endpoint. X announced in October 2026 that expanded objects are billed as well. Whether
 the authors of an owned read cost $0.001 or $0.010 is not documented, so $0.010 is the safe value for a user.
-
-Planned: a route that connects an account, see [oauth-connection](oauth-connection.md). Until it exists, no account
-can be connected outside tests.
 
 Tests: `crates/x-sync/tests/official_bookmarks.rs`, `crates/x-sync/tests/bookmark_listing.rs`,
 `crates/x-budget/tests/spend.rs`, `services/x/tests/bookmarks.rs`.
