@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream;
@@ -181,6 +182,43 @@ async fn provision(client: async_nats::Client, consumer: &str) -> jetstream::str
     commands
 }
 
+/// A proxy that serves nothing and records the target of every connection that would have left
+/// the machine. The service answers to it because the environment names it as the HTTPS proxy.
+struct OutboundTrap {
+    url: String,
+    targets: Arc<Mutex<Vec<String>>>,
+}
+
+impl OutboundTrap {
+    /// The one trap of this test binary.
+    fn get() -> &'static Self {
+        static TRAP: OnceLock<OutboundTrap> = OnceLock::new();
+        TRAP.get_or_init(|| {
+            let listener = std::net::TcpListener::bind((HOST, 0)).expect("the trap listens");
+            let address = listener.local_addr().expect("a local address");
+            let targets = Arc::new(Mutex::new(Vec::new()));
+            let seen = Arc::clone(&targets);
+            std::thread::spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut head = [0_u8; 512];
+                    let read = stream.read(&mut head).unwrap_or_default();
+                    let request = String::from_utf8_lossy(head.get(..read).unwrap_or_default());
+                    let target = request.lines().next().unwrap_or_default().to_owned();
+                    seen.lock().expect("an uncontended list").push(target);
+                }
+            });
+            Self {
+                url: format!("http://{address}"),
+                targets,
+            }
+        })
+    }
+
+    fn targets(&self) -> Vec<String> {
+        self.targets.lock().expect("an uncontended list").clone()
+    }
+}
+
 fn spawn_service(database: &TestDatabase, broker: &Broker, port: u16, with_token: bool) -> Child {
     let base = TestDatabase::admin_url()
         .rsplit_once('/')
@@ -197,7 +235,16 @@ fn spawn_service(database: &TestDatabase, broker: &Broker, port: u16, with_token
         .env("RATATOSKR__BUS__URL", &broker.nats_url)
         .env("RATATOSKR__BUS__NKEY_SEED_PATH", &broker.seed_path)
         .env("RATATOSKR__BUS__CONSUMER_NAME", &broker.consumer)
+        // Nothing listens there: a provider call fails at once and never leaves the machine.
+        .env(
+            "RATATOSKR__PUBLIC_CAPTURE__API_BASE_URL",
+            format!("https://{HOST}:9"),
+        )
         .env("RUST_LOG", "warn")
+        .env("HTTPS_PROXY", &OutboundTrap::get().url)
+        .env("NO_PROXY", HOST)
+        .env_remove("https_proxy")
+        .env_remove("no_proxy")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if with_token {
@@ -278,6 +325,63 @@ async fn service_serves_health_endpoints_until_sigterm() {
         .await
         .expect("cleanup drops the database");
     broker.cleanup();
+}
+
+/// The command stream is shared, so any service instance here can receive a capture that another
+/// suite left behind. A due capture of its own makes the worker call the provider in every run.
+#[tokio::test]
+async fn the_capture_worker_never_calls_the_real_provider() {
+    let database = TestDatabase::create().await.expect("a disposable database");
+    let broker = broker("offline");
+    provision(connect_anonymous(&broker.nats_url).await, &broker.consumer).await;
+    broker.files();
+    let port = free_port();
+    let mut child = spawn_service(&database, &broker, port, true);
+    assert!(wait_for_port(port), "the service starts listening");
+    let capture = uuid::Uuid::now_v7();
+    sqlx::query(
+        "insert into x_archive.explicit_captures \
+         (capture_id, command_id, operation_id, owner, provider_post_id, original_permalink, \
+          captured_at, acquisition, saved_authority) \
+         values ($1, $1::text, $1, $1, '1', 'https://x.com/i/status/1', now(), \
+                 'browser_extension', 'explicit_user_capture')",
+    )
+    .bind(capture)
+    .execute(database.database.pool())
+    .await
+    .expect("the capture seeds");
+
+    let started = Instant::now();
+    loop {
+        let attempts: i32 = sqlx::query_scalar(
+            "select attempts from x_archive.explicit_captures where capture_id = $1",
+        )
+        .bind(capture)
+        .fetch_one(database.database.pool())
+        .await
+        .expect("the capture is readable");
+        if attempts > 0 {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the worker never tried the capture"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = child.kill();
+    let _ = child.wait();
+    database
+        .cleanup()
+        .await
+        .expect("cleanup drops the database");
+    broker.cleanup();
+    let targets = OutboundTrap::get().targets();
+    assert!(
+        targets.is_empty(),
+        "the tests left the machine: {targets:?}"
+    );
 }
 
 #[tokio::test]
