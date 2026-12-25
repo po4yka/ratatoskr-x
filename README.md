@@ -141,6 +141,7 @@ Each page costs money, so reading is a command of the operator and not a loop of
 
 ```bash
 ratatoskr-x-bookmarks connect <user>   # once: connects the X account of a Ratatoskr user
+ratatoskr-x-bookmarks disconnect <user>  # erases its tokens and revokes them at X
 ratatoskr-x-bookmarks sync             # the newest bookmarks, up to one that is known
 ratatoskr-x-bookmarks estimate         # what a full pass can cost; sends nothing
 ratatoskr-x-bookmarks full-pass --yes  # the whole list, or the rest of an interrupted pass

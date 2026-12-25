@@ -1,4 +1,4 @@
-//! `ratatoskr-x-bookmarks connect` through the real binary, against a stub of X.
+//! `ratatoskr-x-bookmarks connect` and `disconnect` through the real binary, against a stub of X.
 //!
 //! The test plays the owner: it reads the printed address and answers with the address that a
 //! browser would show after the consent.
@@ -83,10 +83,14 @@ impl Stage {
     /// Runs `connect` for `user`. `reply` turns the state of the printed address into the line that
     /// the owner pastes.
     fn connect(&self, user: uuid::Uuid, reply: impl FnOnce(&str) -> String) -> Ended {
+        self.run("connect", user, reply)
+    }
+
+    fn run(&self, command: &str, user: uuid::Uuid, reply: impl FnOnce(&str) -> String) -> Ended {
         let base = TestDatabase::admin_url();
         let (base, _) = base.rsplit_once('/').expect("the url has a database");
         let mut child = Command::new(env!("CARGO_BIN_EXE_ratatoskr-x-bookmarks"))
-            .args(["connect", &user.to_string()])
+            .args([command, &user.to_string()])
             .env(
                 "RATATOSKR__DATABASE__URL",
                 format!("{base}/{}", self.test.name()),
@@ -97,6 +101,10 @@ impl Stage {
             .env(
                 "RATATOSKR__OAUTH__TOKEN_URL",
                 format!("{}/2/oauth2/token", self.x.uri()),
+            )
+            .env(
+                "RATATOSKR__OAUTH__REVOCATION_URL",
+                format!("{}/2/oauth2/revoke", self.x.uri()),
             )
             .env("RATATOSKR__SECURITY__TOKEN_ENCRYPTION_KEY", KEY)
             .env("NO_PROXY", "127.0.0.1")
@@ -251,6 +259,56 @@ async fn the_owner_connects_and_connects_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_owner_disconnects_and_connects_again() {
+    let stage = Stage::new().await;
+    let unknown = stage.run("disconnect", OWNER, |_| String::new());
+    stage.grants("first", SCOPES, "1001").await;
+    stage.connect(OWNER, accepted);
+    // No answer of the stub matches the revocation, so X does not confirm it.
+    let refused = stage.run("disconnect", OWNER, |_| String::new());
+    let after_refused = stage.accounts().await;
+    stage.grants("second", SCOPES, "1001").await;
+    stage.connect(OWNER, accepted);
+    Mock::given(method("POST"))
+        .and(path("/2/oauth2/revoke"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"revoked": true})))
+        .expect(2)
+        .mount(&stage.x)
+        .await;
+    let confirmed = stage.run("disconnect", OWNER, |_| String::new());
+    let held: i64 = sqlx::query_scalar(
+        "select count(*) from x_archive.credentials where encrypted_payload <> ''::bytea",
+    )
+    .fetch_one(stage.test.database.pool())
+    .await
+    .expect("the credentials are readable");
+    let after_confirmed = stage.accounts().await;
+    stage.test.cleanup().await.expect("cleanup");
+
+    let revoked = vec![(OWNER, "1001".to_owned(), "revoked".to_owned())];
+    assert_eq!(unknown.code, Some(0), "{}", unknown.output);
+    assert!(
+        unknown.output.contains("no X account"),
+        "{}",
+        unknown.output
+    );
+    assert_eq!(refused.code, Some(0), "{}", refused.output);
+    assert!(
+        refused.output.contains("x.com/settings/connected_apps"),
+        "{}",
+        refused.output
+    );
+    assert_eq!(after_refused, revoked);
+    assert_eq!(confirmed.code, Some(0), "{}", confirmed.output);
+    assert!(
+        confirmed.output.contains("revoked at X"),
+        "{}",
+        confirmed.output
+    );
+    assert_eq!((held, after_confirmed), (0, revoked));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn another_x_user_or_another_owner_changes_nothing() {
     let stage = Stage::new().await;
     stage.grants("first", SCOPES, "1001").await;
@@ -372,6 +430,7 @@ fn a_missing_key_or_a_wrong_command_line_never_asks_for_consent() {
     for wrong in [
         vec!["connect"],
         vec!["connect", "someone"],
+        vec!["disconnect"],
         vec!["connect", &owner, &pasted],
         vec!["connect", &pasted],
     ] {

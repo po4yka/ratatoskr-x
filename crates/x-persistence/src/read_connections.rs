@@ -1,5 +1,6 @@
 //! Storage of a read connection: the account of a user, and its one active credential.
 
+use sqlx::PgConnection;
 use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
 
@@ -81,15 +82,7 @@ impl PendingConnection {
         now: DateTime<Utc>,
     ) -> Result<(), PersistenceError> {
         // A refresh locks the credential before the account, so this does the same.
-        sqlx::query(
-            "update x_archive.credentials set encrypted_payload = ''::bytea, \
-             status = case when status = 'active' then 'revoked' else status end \
-             where account_id = $1",
-        )
-        .bind(self.account_id)
-        .execute(&mut *self.transaction)
-        .await
-        .map_err(PersistenceError::Query)?;
+        erase_credentials(&mut self.transaction, self.account_id).await?;
         sqlx::query(
             "insert into x_archive.credentials \
              (account_id, encrypted_payload, granted_scopes, status, expires_at) \
@@ -102,16 +95,7 @@ impl PendingConnection {
         .execute(&mut *self.transaction)
         .await
         .map_err(PersistenceError::Query)?;
-        sqlx::query(
-            "update x_archive.bookmark_write_authorizations \
-             set status = 'revoked', revoked_at = $2, updated_at = $2 \
-             where account_id = $1 and status = 'active'",
-        )
-        .bind(self.account_id)
-        .bind(now)
-        .execute(&mut *self.transaction)
-        .await
-        .map_err(PersistenceError::Query)?;
+        end_write_authorization(&mut self.transaction, self.account_id, now).await?;
         crate::credentials::set_account_state_tx(
             &mut self.transaction,
             self.account_id,
@@ -142,4 +126,79 @@ pub async fn account_of_user(
     .fetch_optional(db.pool())
     .await
     .map_err(PersistenceError::Query)
+}
+
+/// Ends the connection of one account: erases every stored token, ends its permission to change
+/// bookmarks and marks it revoked.
+///
+/// Returns the encrypted payloads that were erased, the newest first.
+///
+/// # Errors
+/// When a statement or the commit fails. Nothing changes then.
+pub async fn erase_connection(
+    db: &Database,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<Vec<Vec<u8>>, PersistenceError> {
+    let mut transaction = db.pool().begin().await.map_err(PersistenceError::Query)?;
+    // The lock of `bind_account`: a connect that runs now ends before or starts after this.
+    sqlx::query(
+        "select pg_advisory_xact_lock(hashtextextended('x_connect:' || internal_user_id, 0)) \
+         from x_archive.accounts where id = $1 and internal_user_id is not null",
+    )
+    .bind(account_id)
+    .execute(&mut *transaction)
+    .await
+    .map_err(PersistenceError::Query)?;
+    let payloads = sqlx::query_scalar(
+        "select encrypted_payload from x_archive.credentials \
+         where account_id = $1 and encrypted_payload <> ''::bytea \
+         order by created_at desc, id desc for update",
+    )
+    .bind(account_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(PersistenceError::Query)?;
+    erase_credentials(&mut transaction, account_id).await?;
+    end_write_authorization(&mut transaction, account_id, now).await?;
+    crate::credentials::set_account_state_tx(&mut transaction, account_id, "revoked", now).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(PersistenceError::Query)?;
+    Ok(payloads)
+}
+
+async fn erase_credentials(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<(), PersistenceError> {
+    sqlx::query(
+        "update x_archive.credentials set encrypted_payload = ''::bytea, \
+         status = case when status = 'active' then 'revoked' else status end \
+         where account_id = $1",
+    )
+    .bind(account_id)
+    .execute(connection)
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
+}
+
+async fn end_write_authorization(
+    connection: &mut PgConnection,
+    account_id: Uuid,
+    now: DateTime<Utc>,
+) -> Result<(), PersistenceError> {
+    sqlx::query(
+        "update x_archive.bookmark_write_authorizations \
+         set status = 'revoked', revoked_at = $2, updated_at = $2 \
+         where account_id = $1 and status = 'active'",
+    )
+    .bind(account_id)
+    .bind(now)
+    .execute(connection)
+    .await
+    .map_err(PersistenceError::Query)?;
+    Ok(())
 }

@@ -130,15 +130,11 @@ impl TokenClient {
         self.post_token_form(&fields).await
     }
 
-    /// Posts an RFC 7009 revocation for one token value.
-    ///
-    /// # Errors
-    /// Only transport failures surface here: a completed response confirms the
-    /// notification regardless of status, per the revocation flow's best-effort rule.
-    pub(crate) async fn revoke(&self, token: &str) -> Result<(), FlowError> {
-        let fields = [("token", token)];
-        let _ = self.post_form_raw(&self.revocation_url, &fields).await?;
-        Ok(())
+    /// Posts an RFC 7009 revocation for one token value, and returns whether X confirmed it.
+    pub(crate) async fn revoke(&self, token: &str) -> bool {
+        self.post_form_raw(&self.revocation_url, &[("token", token)])
+            .await
+            .is_ok_and(|(status, _)| status.is_success())
     }
 
     /// Posts one authenticated form body to the token endpoint and parses a token

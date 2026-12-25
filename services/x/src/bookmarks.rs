@@ -28,10 +28,12 @@ use x_sync::{
 /// How the program is called.
 pub const USAGE: &str = "\
 ratatoskr-x-bookmarks connect <user-uuid>
+ratatoskr-x-bookmarks disconnect <user-uuid>
 ratatoskr-x-bookmarks <command> [--account <uuid>]
 
 `connect` connects the X account of a Ratatoskr user, or connects it again. It prints an address for
 the browser and reads the redirected address from standard input, never from an argument.
+`disconnect` erases the stored tokens and asks X to revoke them. The archive stays.
 
 Commands:
   sync             read the newest bookmarks up to one that is already known
