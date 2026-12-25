@@ -1,8 +1,8 @@
 # Live bookmark source
 
 How the bookmark list of a connected account is read through the paid X API, what limits the money, and what a
-pass over that list may conclude. The program `ratatoskr-x-bookmarks` runs it. The service does not, and nothing
-starts the program by itself.
+pass over that list may conclude. The program `ratatoskr-x-bookmarks` runs it, by hand or once a day from a
+[timer](#schedule). The service does not.
 
 ## Commands
 
@@ -14,8 +14,9 @@ starts the program by itself.
 | `estimate`, `full-pass` | prints the highest cost of a full pass, the days it takes and the use of today; sends nothing to X |
 | `full-pass --yes` | reads the whole list, or continues an interrupted full pass |
 
-`--account <uuid>` names the account. It is needed only when several accounts are connected. Only one pass of an
-account runs at a time; a second one ends at once.
+`--account <uuid>` names the account. Without it `sync` reads each connected account, one after the other: a stop of one
+does not keep the next from its turn, and the exit status is the highest one. The other commands need the name only
+when several accounts are connected. Only one pass of an account runs at a time; a second one ends at once with 75.
 
 | Exit status | Meaning |
 |---|---|
@@ -24,6 +25,45 @@ account runs at a time; a second one ends at once.
 | 77 | stopped until the owner acts: grant, permission, X app, credits, no connected account, or a full pass is due |
 | 78 | the configuration lacks a key or holds an unusable value |
 | 64, 1 | wrong usage; any other failure |
+
+## Schedule
+
+`ratatoskr-x-bookmarks.timer` starts `sync` once in each UTC day, at 21:17 UTC plus up to 20 minutes. A run that the host
+missed is made up at the next boot, so that UTC day can have two. The unit counts 75 and 77 as success; 78 and 1 leave
+it failed. It is never restarted, because a repeated run pays again.
+
+What a run costs, with a page of 20 posts, $0.001 for a post and $0.010 for an author:
+
+| Run | At most |
+|---|---|
+| nothing is new: one page | $0.22, or $0.04 when X bills an author as an owned read |
+| each further page of new bookmarks | the same again |
+| 30 days with one run a day and nothing new | $6.60, or $1.20 |
+
+- X bills one post or author once in a UTC day. A second run on one day would cost little, but the count of this service
+  knows no repetition and would charge the page to the daily limit again. That is the reason for one run a day.
+- With pages of 100 posts, a run without news would cost up to $1.10, and 30 days $33.00.
+- The run is late in the day, because captured links use the same limit and come first this way. When they have used the
+  day, the sync stops with 75 and the next run goes on.
+- A failure of X costs the bookmarks one day of delay and nothing else.
+
+## Notifications
+
+The user of an account gets one `platform.notification.raised.v1` when something new blocks `sync`, and none for a run
+that meets the same block again. `accounts.sync_block` keeps what the user was told. A finished pass and a new connection
+clear it.
+
+| Block | Cause | Class |
+|---|---|---|
+| `connection` | `grant_revoked` or `permission_refused`, also when a refresh outside `sync` stored it | `operation_failed` |
+| `app` | `client_rejected` | `operation_failed` |
+| `credits` | `credits_exhausted` | `budget_reached` |
+| `daily_limit` | `daily_limit` | `budget_reached` |
+| `full_pass` | a scan reached no known bookmark, so a full pass is due | `operation_failed` |
+
+- Any other stop, such as `rate_limited` or `provider_unavailable`, changes nothing: the next run goes on.
+- The text names no handle, no post and no amount. The relay of the service sends it, so the service has to run.
+- A stop of `full-pass` raises none, because an operator reads its output.
 
 ## Request
 
@@ -96,7 +136,8 @@ lists after two or three pages of 100 posts; a page size of 90 avoided that for 
 3. Credits, and a spending limit for the billing cycle in the X console. It is the only limit that X enforces itself.
 4. The connection: `ratatoskr-x-bookmarks connect <user-uuid>`, see
    [oauth-connection](oauth-connection.md#the-connect-command).
-5. The keys below. Compare the first days with the usage page of the X console and correct the prices.
+5. The timer: `systemctl enable --now ratatoskr-x-bookmarks.timer`, after the connection.
+6. The keys below. Compare the first days with the usage page of the X console and correct the prices.
 
 Keys after `RATATOSKR__LIVE_BOOKMARKS__`; money is in millionths of a US dollar:
 
@@ -107,7 +148,7 @@ Keys after `RATATOSKR__LIVE_BOOKMARKS__`; money is in millionths of a US dollar:
 | `POST_PRICE_MICROUSD` | none, required | one returned post |
 | `USER_PRICE_MICROUSD` | none, required | one returned author |
 | `MEDIA_PRICE_MICROUSD` | none | one returned media object; without it, posts are stored without media |
-| `PAGE_SIZE` | 100 | posts for each request, 1 to 100 |
+| `PAGE_SIZE` | 20 | posts for each request, 1 to 100. A larger page makes a run without news dearer |
 | `API_BASE_URL` | `https://api.x.com` | `https` only |
 
 Also required: `RATATOSKR__OAUTH__CLIENT_ID`, `RATATOSKR__OAUTH__CLIENT_SECRET` and
@@ -118,4 +159,4 @@ owned read, which includes this endpoint. X announced in October 2026 that expan
 the authors of an owned read cost $0.001 or $0.010 is not documented, so $0.010 is the safe value for a user.
 
 Tests: `crates/x-sync/tests/official_bookmarks.rs`, `crates/x-sync/tests/bookmark_listing.rs`,
-`crates/x-budget/tests/spend.rs`, `services/x/tests/bookmarks.rs`.
+`crates/x-budget/tests/spend.rs`, `services/x/tests/bookmarks.rs`, `services/x/tests/deploy_files.rs`.

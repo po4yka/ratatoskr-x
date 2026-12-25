@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use ratatoskr_x::bookmarks::{self, BookmarkCommandError, Command, Invocation, Report, UsageError};
 use serde_json::json;
-use wiremock::matchers::path;
+use wiremock::matchers::{path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use x_core::config::{SecretKey, XConfig};
 use x_oauth::cipher::{Purpose, TokenCipher};
@@ -96,6 +96,32 @@ impl List {
     }
 }
 
+async fn connect_account(test: &TestDatabase, provider_user_id: &str) {
+    let account = test
+        .seed_account_with_state(provider_user_id, "connected")
+        .await
+        .expect("the account seeds");
+    let payload = CredentialPayload {
+        access_token: "access".to_owned(),
+        refresh_token: "refresh".to_owned(),
+    };
+    let sealed = TokenCipher::from_secret_key(&SecretKey::from(KEY))
+        .expect("a valid test key")
+        .seal(account, Purpose::Credential, &payload.encode());
+    credentials::insert_with_status(
+        &test.database,
+        &NewCredential {
+            account_id: account,
+            encrypted_payload: &sealed,
+            granted_scopes: &["users.read", "tweet.read", "bookmark.read"].map(str::to_owned),
+            expires_at: None,
+        },
+        "active",
+    )
+    .await
+    .expect("the credential seeds");
+}
+
 struct Stage {
     test: TestDatabase,
     x: MockServer,
@@ -108,39 +134,16 @@ impl Stage {
     /// Pages of 2 posts, and `daily_posts` for each day.
     async fn new(daily_posts: u32) -> Self {
         let test = TestDatabase::create().await.expect("a disposable database");
-        let account = test
-            .seed_account_with_state("1001", "connected")
-            .await
-            .expect("the account seeds");
-        let key = SecretKey::from(KEY);
-        let payload = CredentialPayload {
-            access_token: "access".to_owned(),
-            refresh_token: "refresh".to_owned(),
-        };
-        let sealed = TokenCipher::from_secret_key(&key)
-            .expect("a valid test key")
-            .seal(account, Purpose::Credential, &payload.encode());
-        credentials::insert_with_status(
-            &test.database,
-            &NewCredential {
-                account_id: account,
-                encrypted_payload: &sealed,
-                granted_scopes: &["users.read", "tweet.read", "bookmark.read"].map(str::to_owned),
-                expires_at: None,
-            },
-            "active",
-        )
-        .await
-        .expect("the credential seeds");
+        connect_account(&test, "1001").await;
         let x = MockServer::start().await;
         let list = List::default();
         let served = list.clone();
-        Mock::given(path("/2/users/1001/bookmarks"))
+        Mock::given(path_regex("^/2/users/[0-9]+/bookmarks$"))
             .respond_with(move |request: &Request| served.answer(request))
             .mount(&x)
             .await;
         let mut config = XConfig::default();
-        config.security.token_encryption_key = Some(key);
+        config.security.token_encryption_key = Some(SecretKey::from(KEY));
         config.oauth.client_id = Some("client".to_owned());
         config.oauth.client_secret = Some("secret".to_owned());
         config.live_bookmarks.api_base_url = x.uri();
@@ -176,6 +179,25 @@ impl Stage {
 
     fn next_day(&self) {
         *self.clock.0.lock().expect("clock") += chrono::TimeDelta::days(1);
+    }
+
+    async fn change(&self, statement: &'static str) {
+        sqlx::raw_sql(statement)
+            .execute(self.test.database.pool())
+            .await
+            .expect("the rows change");
+    }
+
+    /// The class and the title of each raised notification, oldest first.
+    async fn notifications(&self) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "select payload #>> '{payload,class}', payload #>> '{payload,title}' \
+               from x_archive.outbox \
+              where subject = 'evt.platform.notification.raised.v1' order by position",
+        )
+        .fetch_all(self.test.database.pool())
+        .await
+        .expect("the outbox is readable")
     }
 
     async fn requests(&self) -> usize {
@@ -376,6 +398,145 @@ async fn a_refused_permission_asks_the_owner() {
         report.text.contains("permission_refused"),
         "{}",
         report.text
+    );
+}
+
+fn notification(class: &str, title: &str) -> (String, String) {
+    (class.to_owned(), title.to_owned())
+}
+
+#[tokio::test]
+async fn a_used_limit_is_told_once_until_a_sync_finishes() {
+    let limit = || notification("budget_reached", "The daily limit for X is used up");
+    let mut stage = Stage::new(1_000).await;
+    stage.list.add([1]);
+    stage.run(Command::Sync).await.expect("runs");
+    let finished = stage.notifications().await;
+    stage.config.live_bookmarks.daily_post_limit = Some(3);
+    stage.next_day();
+    stage.list.add((2..=5).rev());
+    for _ in 0..2 {
+        let stopped = stage.run(Command::Sync).await.expect("a stop is a report");
+        assert_eq!(stopped.exit_code, 75);
+    }
+    let told = stage.notifications().await;
+    // The next day is stopped by the limit as well, and then a sync finishes.
+    stage.next_day();
+    stage.run(Command::Sync).await.expect("runs");
+    let next_day = stage.notifications().await;
+    stage.next_day();
+    let finishing = stage.run(Command::Sync).await.expect("runs");
+    stage.next_day();
+    stage.list.add((6..=9).rev());
+    stage.run(Command::Sync).await.expect("runs");
+    let told_again = stage.notifications().await;
+    stage.test.cleanup().await.expect("cleanup");
+
+    assert_eq!(finished, []);
+    assert_eq!(told, [limit()]);
+    assert_eq!(next_day, [limit()], "the state did not change");
+    assert_eq!(finishing.exit_code, 0, "{}", finishing.text);
+    assert_eq!(told_again, [limit(), limit()]);
+}
+
+#[tokio::test]
+async fn used_credits_are_told_and_a_failure_of_x_is_not() {
+    let stage = Stage::new(1_000).await;
+    let mut told = Vec::new();
+    for status in [400, 402, 500, 402] {
+        stage.x.reset().await;
+        Mock::given(path("/2/users/1001/bookmarks"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({})))
+            .mount(&stage.x)
+            .await;
+        stage.run(Command::Sync).await.expect("a stop is a report");
+        told.push(stage.notifications().await.len());
+    }
+    let notifications = stage.notifications().await;
+    stage.test.cleanup().await.expect("cleanup");
+    assert_eq!(told, [0, 1, 1, 1], "a failure of X changes no state");
+    assert_eq!(
+        notifications,
+        [notification(
+            "budget_reached",
+            "The credits of the X app are used up"
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_connection_is_told_once_whoever_noticed_it() {
+    let stage = Stage::new(1_000).await;
+    // Another command stored the refusal of X and ended before it could tell the user.
+    stage
+        .change("update x_archive.accounts set state = 'reauth_required'")
+        .await;
+    for _ in 0..2 {
+        let error = stage.run(Command::Sync).await.expect_err("no account");
+        assert_eq!(error.exit_code(), 77);
+    }
+    let told = stage.notifications().await;
+    let envelope: serde_json::Value = sqlx::query_scalar(
+        "select payload || jsonb_build_object('owner', \
+           (select 'user:' || internal_user_id from x_archive.accounts)) \
+         from x_archive.outbox",
+    )
+    .fetch_one(stage.test.database.pool())
+    .await
+    .expect("one row");
+    // The operator ended the next connection on purpose.
+    stage
+        .change("update x_archive.accounts set state = 'revoked', sync_block = null")
+        .await;
+    let _ = stage.run(Command::Sync).await;
+    let after_disconnect = stage.notifications().await.len();
+    stage.test.cleanup().await.expect("cleanup");
+
+    assert_eq!(
+        told,
+        [notification("operation_failed", "X needs a new connection")]
+    );
+    assert_eq!(after_disconnect, 1);
+    assert_eq!(envelope["tenant_id"], envelope["owner"]);
+    assert_eq!(envelope["payload"]["recipient"], envelope["owner"]);
+    assert_eq!(envelope["producer"], "ratatoskr-x");
+}
+
+#[tokio::test]
+async fn a_sync_without_an_account_reads_every_connected_one() {
+    let stage = Stage::new(1_000).await;
+    stage.list.add([2, 1]);
+    connect_account(&stage.test, "1002").await;
+    stage
+        .change(
+            "update x_archive.credentials set granted_scopes = array['users.read'] \
+                  where account_id = (select id from x_archive.accounts \
+                                       where provider_user_id = '1001')",
+        )
+        .await;
+    let report = stage.run(Command::Sync).await.expect("runs");
+    let accounts: Vec<String> = sqlx::query_scalar(
+        "select distinct account.provider_user_id from x_archive.bookmarks bookmark \
+           join x_archive.accounts account on account.id = bookmark.account_id",
+    )
+    .fetch_all(stage.test.database.pool())
+    .await
+    .expect("the bookmarks are readable");
+    let estimate = stage.run(Command::Estimate).await;
+    let told = stage.notifications().await;
+    stage.test.cleanup().await.expect("cleanup");
+
+    assert_eq!(accounts, ["1002"], "one account does not stop the next");
+    assert_eq!(report.exit_code, 77, "{}", report.text);
+    assert_eq!(
+        estimate
+            .expect_err("an estimate is for one account")
+            .exit_code(),
+        64
+    );
+    assert_eq!(
+        told,
+        [notification("operation_failed", "X needs a new connection")]
     );
 }
 

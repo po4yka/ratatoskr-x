@@ -22,7 +22,7 @@ use x_sync::{
     BookmarkSnapshotService, BookmarkSourceConfigError, IncrementalOutcome, IncrementalScanService,
     OfficialBookmarkAccess, OfficialBookmarkSettings, OfficialBookmarkSource,
     SCHEDULED_BOOKMARK_SCAN_COMMAND, ScheduledScan, SnapshotError, SnapshotOutcome, StopReason,
-    run_totals,
+    SyncBlock, note_lost_connections, note_sync_block, run_totals,
 };
 
 /// How the program is called.
@@ -36,7 +36,8 @@ the browser and reads the redirected address from standard input, never from an 
 `disconnect` erases the stored tokens and asks X to revoke them. The archive stays.
 
 Commands:
-  sync             read the newest bookmarks up to one that is already known
+  sync             read the newest bookmarks up to one that is already known, for every
+                   connected account when none is named
   estimate         print what a full pass can cost; sends nothing to X
   full-pass        the same as `estimate`
   full-pass --yes  read the whole list, or continue an interrupted full pass
@@ -215,13 +216,52 @@ pub async fn run<C>(
 where
     C: Clock + x_oauth::clock::Clock + 'static,
 {
+    if invocation.command == Command::Sync {
+        return sync(config, database, clock, invocation.account).await;
+    }
     let account = choose_account(database, invocation.account).await?;
     let reads = Reads::new(config, database, clock, account)?;
     match invocation.command {
-        Command::Sync => reads.sync().await,
-        Command::Estimate => reads.estimate().await,
         Command::FullPass => reads.full_pass().await,
+        Command::Sync | Command::Estimate => reads.estimate().await,
     }
+}
+
+/// Syncs the named account, or each connected one after the other. A stop of one account does not
+/// keep the next from its turn, and the exit status is the one that asks for the most.
+async fn sync<C>(
+    config: &XConfig,
+    database: &Database,
+    clock: Arc<C>,
+    named: Option<Uuid>,
+) -> Result<Report, BookmarkCommandError>
+where
+    C: Clock + x_oauth::clock::Clock + 'static,
+{
+    note_lost_connections(database, Clock::now(clock.as_ref())).await?;
+    let accounts = match named {
+        Some(account) => vec![account],
+        None => credentials::connected_accounts(database).await?,
+    };
+    if accounts.is_empty() {
+        return Err(BookmarkCommandError::NoAccount);
+    }
+    let several = accounts.len() > 1;
+    let mut whole = Report {
+        text: String::new(),
+        exit_code: EXIT_OK,
+    };
+    for account in accounts {
+        let report = Reads::new(config, database, clock.clone(), account)?
+            .sync()
+            .await?;
+        if several {
+            let _ = writeln!(whole.text, "Account {account}:");
+        }
+        whole.text.push_str(&report.text);
+        whole.exit_code = whole.exit_code.max(report.exit_code);
+    }
+    Ok(whole)
 }
 
 async fn choose_account(
@@ -316,6 +356,11 @@ impl Reads {
         })
     }
 
+    /// Stores what blocks the sync of this account now, and tells its user when that is new.
+    async fn note(&self, block: Option<SyncBlock>) -> Result<(), BookmarkCommandError> {
+        Ok(note_sync_block(&self.database, self.account, block, self.clock.now()).await?)
+    }
+
     async fn sync(&self) -> Result<Report, BookmarkCommandError> {
         // X may return fewer posts than a page holds, so the bound leaves room for short pages.
         let pages = self.list_pages() * 2 + 2;
@@ -330,14 +375,20 @@ impl Reads {
             .scheduled_scan(SCHEDULED_BOOKMARK_SCAN_COMMAND, self.account)
             .await?;
         if selected == ScheduledScan::FullSnapshot {
+            self.note(Some(SyncBlock::FullPass)).await?;
             return Ok(needs_full_pass());
         }
         let mut text = String::new();
         // A continued scan ends below the bookmarks that were added since it started, and a rejected
         // token leaves nothing to continue. Both need one more scan from the newest bookmark.
         let mut exit_code = EXIT_OK;
+        // The last scan decides what the user hears. A stop that says nothing lasting changes nothing.
+        let mut found = None;
         for last in [false, true] {
-            let outcome = scan.run(self.account, &self.source).await?;
+            let outcome = match scan.run(self.account, &self.source).await {
+                Err(SnapshotError::AlreadyRunning) => return Ok(already_running()),
+                outcome => outcome?,
+            };
             let (run_id, state, again) = match outcome {
                 IncrementalOutcome::Completed {
                     run_id,
@@ -345,6 +396,7 @@ impl Reads {
                     older_unread,
                 } => {
                     exit_code = EXIT_OK;
+                    found = Some(None);
                     let state = if older_unread {
                         "completed; this first scan left older bookmarks unread, `full-pass` reads \
                          them"
@@ -356,15 +408,22 @@ impl Reads {
                 }
                 IncrementalOutcome::Incomplete { run_id, reason } => {
                     exit_code = exit_code_of(reason);
+                    found = SyncBlock::of(reason).map(Some);
                     let again = reason == StopReason::ContinuationRejected;
                     (run_id, describe_stop(reason), again)
                 }
-                IncrementalOutcome::RequiresFullSnapshot { .. } => return Ok(needs_full_pass()),
+                IncrementalOutcome::RequiresFullSnapshot { .. } => {
+                    self.note(Some(SyncBlock::FullPass)).await?;
+                    return Ok(needs_full_pass());
+                }
             };
             self.describe_run(&mut text, &state, run_id).await?;
             if last || !again {
                 break;
             }
+        }
+        if let Some(block) = found {
+            self.note(block).await?;
         }
         self.describe_day(&mut text).await?;
         Ok(Report { text, exit_code })
@@ -390,6 +449,9 @@ impl Reads {
                 (run_id, describe_stop(reason), exit_code_of(reason))
             }
         };
+        if exit_code == EXIT_OK {
+            self.note(None).await?;
+        }
         self.describe_run(&mut text, &state, run_id).await?;
         self.describe_day(&mut text).await?;
         Ok(Report { text, exit_code })
@@ -481,6 +543,13 @@ impl Reads {
             dollars(limit.cost_microusd)
         );
         Ok(())
+    }
+}
+
+fn already_running() -> Report {
+    Report {
+        text: "another pass of this account is running\n".to_owned(),
+        exit_code: EXIT_LATER,
     }
 }
 

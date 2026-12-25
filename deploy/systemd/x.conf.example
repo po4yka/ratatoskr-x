@@ -49,8 +49,8 @@ RATATOSKR__PUBLIC_CAPTURE__POLL_INTERVAL_SECONDS=2
 # day of the whole X app: the reads of captured links above count too. Money is in millionths of a US
 # dollar: 5000 is $0.005.
 # docs/specs/live-bookmark-source.md says what to set up at X first, the spending limit included.
-# One page of 100 posts is charged with its worst case first, 100 posts and 1100000 here, so a lower
-# daily limit is refused.
+# One page of 20 posts is charged with its worst case first, 20 posts and 220000 here, so a lower
+# daily limit is refused. ratatoskr-x-bookmarks.timer reads at least one page each day.
 # RATATOSKR__OAUTH__CLIENT_ID=CHANGE-ME
 # RATATOSKR__OAUTH__CLIENT_SECRET=CHANGE-ME
 # RATATOSKR__OAUTH__REDIRECT_URI=http://127.0.0.1:8917/callback
@@ -60,7 +60,7 @@ RATATOSKR__PUBLIC_CAPTURE__POLL_INTERVAL_SECONDS=2
 # RATATOSKR__LIVE_BOOKMARKS__POST_PRICE_MICROUSD=1000
 # RATATOSKR__LIVE_BOOKMARKS__USER_PRICE_MICROUSD=10000
 # RATATOSKR__LIVE_BOOKMARKS__MEDIA_PRICE_MICROUSD=
-# RATATOSKR__LIVE_BOOKMARKS__PAGE_SIZE=100
+# RATATOSKR__LIVE_BOOKMARKS__PAGE_SIZE=20
 
 # A social.source.removed.v1 fact is kept and published again until Knowledge acknowledges it, because
 # the events stream drops its oldest messages after 7 days or at 1 GiB. The first copy is sent

@@ -39,6 +39,7 @@ fn absent_variables_yield_documented_defaults() {
     let config = XConfig::extract_from(&figment_with(&[])).expect("defaults must load");
     assert_eq!(config.admin.listen_addr, "127.0.0.1:9087");
     assert_eq!(config.api.listen_addr, "127.0.0.1:8094");
+    assert_eq!(config.live_bookmarks.page_size, 20);
     assert_eq!(config.database.max_connections, 5);
     assert_eq!(config.telemetry.log_format, LogFormat::Json);
     assert_eq!(config.telemetry.log_filter, "info");

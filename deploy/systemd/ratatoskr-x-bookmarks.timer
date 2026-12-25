@@ -1,0 +1,18 @@
+[Unit]
+Description=Ratatoskr X — read the new bookmarks once a day
+Documentation=https://github.com/po4yka/ratatoskr-x/blob/main/docs/specs/live-bookmark-source.md
+
+# Enable this timer after the keys and limits are in /etc/ratatoskr/x.conf and
+# `ratatoskr-x-bookmarks connect` has connected an account. Before that each run fails with 78 or
+# ends with 77, and sends nothing to X.
+
+[Timer]
+# Once in each UTC day, because X bills one post once in a UTC day and the daily limit is counted in
+# the same day. Late in it, so the captured links of the day come before the bookmarks. The delay
+# never reaches the next day. The cost of a run is in docs/specs/live-bookmark-source.md.
+OnCalendar=*-*-* 21:17:00 UTC
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

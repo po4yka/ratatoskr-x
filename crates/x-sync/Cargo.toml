@@ -17,6 +17,7 @@ metrics.workspace                   = true
 ratatoskr-document-contracts.workspace = true
 ratatoskr-event-envelope.workspace  = true
 ratatoskr-identifiers.workspace     = true
+ratatoskr-notification-contracts.workspace = true
 ratatoskr-operation-contracts.workspace = true
 ratatoskr-service-runtime.workspace = true
 ratatoskr-social-contracts.workspace = true

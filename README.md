@@ -138,7 +138,7 @@ no production source can give a snapshot removal authority.
 
 ### Paid reads
 
-Each page costs money, so reading is a command of the operator and not a loop of the service:
+Each page costs money, so reading is a command of the operator, or of a timer once a day, and not a loop of the service:
 
 ```bash
 ratatoskr-x-bookmarks connect <user>   # once: connects the X account of a Ratatoskr user
@@ -398,7 +398,7 @@ For item 8, this means revision-deduplicated SocialSource requests, exact Knowle
 linkage, the revalidation ledger, and replay-safe takedown outbox state. It does not mean live
 periodic execution of the compliance service: that requires a runtime scheduler and an
 official-provider compliance adapter. Bookmarks are read only by the command
-`ratatoskr-x-bookmarks`. The outbox relay and the explicit capture lane do run.
+`ratatoskr-x-bookmarks`, by hand or from its timer. The outbox relay and the explicit capture lane do run.
 
 For item 9, write-back is a callable library service with an official adapter, and no HTTP, message or
 UI surface invokes it.
