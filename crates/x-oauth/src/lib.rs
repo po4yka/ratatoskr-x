@@ -5,6 +5,7 @@
 pub mod callback;
 pub mod cipher;
 pub mod clock;
+pub mod connect;
 pub mod error;
 pub mod intent;
 pub mod payload;

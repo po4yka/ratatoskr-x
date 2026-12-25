@@ -331,6 +331,32 @@ impl XConfig {
             })
     }
 
+    /// Checks every key that connecting an account needs.
+    ///
+    /// # Errors
+    /// [`ConfigError::Invalid`] naming every missing key.
+    pub fn require_connection(&self) -> Result<(), ConfigError> {
+        let mut violations = Violations::default();
+        for (key, present) in [
+            ("oauth.client_id", self.oauth.client_id.is_some()),
+            ("oauth.client_secret", self.oauth.client_secret.is_some()),
+            ("oauth.redirect_uri", self.oauth.redirect_uri.is_some()),
+            (
+                "security.token_encryption_key",
+                self.security.token_encryption_key.is_some(),
+            ),
+        ] {
+            if !present {
+                violations.push(format!("{key} is required to connect an X account"));
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(ConfigError::Invalid { violations })
+        }
+    }
+
     /// The limits and prices that a paid read needs, when the whole live lane is configured.
     ///
     /// # Errors

@@ -2,7 +2,32 @@
 
 How a Ratatoskr user connects an X account with the OAuth 2.0 authorization code flow and PKCE, how the tokens
 are stored, refreshed and revoked, and how the separate permission to change bookmarks is granted. The library
-implements this. The service has no route for it yet; `ratatoskr-x-bookmarks` uses only the refresh.
+implements this. The command `ratatoskr-x-bookmarks connect` runs the read connection. The service has no route for it,
+and nothing runs the permission to change bookmarks yet.
+
+## The connect command
+
+`ratatoskr-x-bookmarks connect <user-uuid>` connects the X account of one Ratatoskr user, or connects it again, for
+example after `reauth_required`.
+
+1. It stores an intent and prints the authorization URL. The owner opens it in a browser that is signed in to X.
+2. X redirects the browser to `REDIRECT_URI`, a loopback address where nothing has to listen. The browser shows an
+   error page.
+3. The owner pastes the whole address on standard input. X accepts the code for 30 seconds only; a late code needs a new
+   run. The command never takes the address as an argument, because it holds the code.
+4. The command checks the address, the state, the grant and the X user, and stores the credential.
+
+- The pasted address must have the scheme, host, port and path of `REDIRECT_URI` and hold exactly one code and one state.
+  Anything else, and a state that is not of this user, ends without contact to X.
+- Neither the output nor an error holds the code, the verifier, a token or the client secret. The terminal itself shows
+  the pasted address; the code in it works once, for 30 seconds, and only with the stored verifier.
+- `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URI` and the encryption key are required; a missing one ends with status 78
+  before the owner is asked.
+- Status 0 is connected. Status 75 means run it again: a wrong address, a late or rejected code, an expired intent, or X
+  not available. Status 77 means that the owner must change something: declined consent, a missing scope, another X
+  user, or a rejected X app.
+- The check of the X user is one `GET /2/users/me`. X can bill it as one user read. The daily limit of
+  [live-bookmark-source](live-bookmark-source.md) does not count it.
 
 ## Configuration
 
@@ -43,12 +68,17 @@ Only an accepted callback can go on to the exchange.
 
 - The exchange sends the code and the verifier to the token endpoint. The timeout is 30 seconds and the answer is
   limited to 64 KiB.
+- Only a read intent is accepted. After the exchange `GET /2/users/me` names the X user, and the account belongs to the
+  user of the intent. The first connection creates the account.
+- A user has the account of one X user. Another X user is refused, and so is an X user whose account belongs to another
+  Ratatoskr user. The stored connection stays as it was.
 - On success the token pair is stored encrypted, with the exact granted scopes and the expiry, and the account
-  becomes `connected`. An answer without a scope parameter means that the requested scopes were granted (RFC 6749).
+  becomes `connected`. In the same transaction the tokens of all earlier credentials are erased, and a permission to
+  change bookmarks ends, because the new grant does not hold it. An answer without a scope parameter means that the
+  requested scopes were granted (RFC 6749).
 - When a requested scope is missing from the grant, the connection fails with an error that names every missing
-  scope. No credential becomes active. The observed scopes are kept for audit in a row without tokens.
-- Planned: the exchange checks that the intent is a read intent and that the account belongs to its user. Today it
-  trusts the account that the caller passes.
+  scope. No credential becomes active. When the user has an account, the observed scopes are kept for audit in a row
+  without tokens. The same row records another X user.
 
 ## Encryption at rest
 
@@ -88,8 +118,9 @@ concurrent refreshes each use the token that is current at their turn.
 - Planned: the local tokens are erased whether or not the provider confirms. Today, when the endpoint cannot be
   reached, the call fails and nothing is erased; the caller must repeat it.
 - Planned: revocation erases every stored payload of the account. Today it erases only the newest active credential.
-  A credential that expired, that a write grant replaced or that a second connection left behind keeps its
-  encrypted tokens.
+  A credential that expired or that a write grant replaced keeps its encrypted tokens until the next connection.
+- Planned: the default of `REVOCATION_URL` becomes `https://api.x.com/2/oauth2/revoke`, which the X documentation names.
+  Nothing calls the revocation today.
 - Revoking an account without an active credential succeeds without contact to the provider and changes nothing.
 
 ## Permission to change bookmarks
@@ -115,4 +146,4 @@ concurrent refreshes each use the token that is current at their turn.
 
 Errors, operator messages and debug output never contain a token, a verifier or a decrypted payload.
 
-Tests: `crates/x-oauth/tests/`, `crates/x-persistence/tests/oauth_intents_repo.rs`.
+Tests: `services/x/tests/connect_account.rs`, `crates/x-oauth/tests/`, `crates/x-persistence/tests/oauth_intents_repo.rs`.

@@ -129,6 +129,30 @@ async fn seed_account(test: &TestDatabase, provider_user_id: &str) -> uuid::Uuid
     account_id
 }
 
+/// Seeds the account of `user`, and lets X name its provider identity as the signed-in user.
+async fn seed_read_account(
+    test: &TestDatabase,
+    server: &wiremock::MockServer,
+    user: uuid::Uuid,
+) -> uuid::Uuid {
+    wiremock::Mock::given(wiremock::matchers::method("GET"))
+        .and(wiremock::matchers::path("/2/users/me"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"data": {"id": "1001"}})),
+        )
+        .mount(server)
+        .await;
+    let account = seed_account(test, "1001").await;
+    sqlx::query("update x_archive.accounts set internal_user_id = $1 where id = $2")
+        .bind(user)
+        .bind(account)
+        .execute(test.database.pool())
+        .await
+        .expect("the account belongs to the user");
+    account
+}
+
 fn accepted_for(user: uuid::Uuid) -> AcceptedCallback {
     AcceptedCallback {
         intent_id: uuid::Uuid::nil(),
@@ -463,11 +487,11 @@ async fn successful_exchange_activates_account_with_encrypted_tokens() {
         .await;
 
     let service = wired_service(&test, format!("{}/2/oauth2/token", server.uri()));
-    let account = seed_account(&test, "exchange-success-user").await;
+    let account = seed_read_account(&test, &server, uuid::Uuid::from_u128(0x6060)).await;
     let user = uuid::Uuid::from_u128(0x6060);
 
     service
-        .exchange_code(account, &accepted_for(user), "the-authorization-code")
+        .exchange_code(&accepted_for(user), "the-authorization-code")
         .await
         .expect("the exchange succeeds and activates the account");
 
@@ -566,14 +590,10 @@ async fn downgraded_grant_refuses_activation_naming_missing_scopes() {
         .await;
 
     let service = wired_service(&test, format!("{}/2/oauth2/token", server.uri()));
-    let account = seed_account(&test, "exchange-downgraded-user").await;
+    let account = seed_read_account(&test, &server, uuid::Uuid::from_u128(0x61)).await;
 
     let outcome = service
-        .exchange_code(
-            account,
-            &accepted_for(uuid::Uuid::from_u128(0x61)),
-            "code-2",
-        )
+        .exchange_code(&accepted_for(uuid::Uuid::from_u128(0x61)), "code-2")
         .await;
 
     let error = outcome.expect_err("a downgraded grant must refuse activation");
@@ -621,14 +641,10 @@ async fn scope_omitted_response_means_granted_equals_requested() {
         .await;
 
     let service = wired_service(&test, format!("{}/2/oauth2/token", server.uri()));
-    let account = seed_account(&test, "exchange-scopeless-user").await;
+    let account = seed_read_account(&test, &server, uuid::Uuid::from_u128(0x62)).await;
 
     service
-        .exchange_code(
-            account,
-            &accepted_for(uuid::Uuid::from_u128(0x62)),
-            "code-3",
-        )
+        .exchange_code(&accepted_for(uuid::Uuid::from_u128(0x62)), "code-3")
         .await
         .expect("a scope-less response activates without any downgrade refusal");
 

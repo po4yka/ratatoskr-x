@@ -27,7 +27,11 @@ use x_sync::{
 
 /// How the program is called.
 pub const USAGE: &str = "\
+ratatoskr-x-bookmarks connect <user-uuid>
 ratatoskr-x-bookmarks <command> [--account <uuid>]
+
+`connect` connects the X account of a Ratatoskr user, or connects it again. It prints an address for
+the browser and reads the redirected address from standard input, never from an argument.
 
 Commands:
   sync             read the newest bookmarks up to one that is already known
@@ -128,8 +132,14 @@ pub enum BookmarkCommandError {
     /// The OAuth endpoints are unusable.
     #[error("oauth: {0}")]
     Oauth(#[from] FlowError),
+    /// The terminal could not be written or read.
+    #[error("the terminal could not be used")]
+    Terminal(#[from] std::io::Error),
+    /// The account was not connected.
+    #[error("not connected: {0}{scopes}", scopes = missing_scopes(.0))]
+    Connect(#[source] FlowError),
     /// No account is connected.
-    #[error("no X account is connected; the owner must connect one")]
+    #[error("no X account is connected; `connect` connects one")]
     NoAccount,
     /// Several accounts are connected.
     #[error("several X accounts are connected; name one with --account")]
@@ -155,11 +165,28 @@ impl BookmarkCommandError {
             | Self::Budget(_)
             | Self::Cipher(_)
             | Self::Oauth(_) => 78,
-            Self::NoAccount => EXIT_OWNER,
+            Self::Connect(
+                FlowError::ConsentRefused
+                | FlowError::Downgrade { .. }
+                | FlowError::ProviderIdentityMismatch
+                | FlowError::ClientRejected,
+            )
+            | Self::NoAccount => EXIT_OWNER,
+            Self::Connect(FlowError::Persistence(_) | FlowError::Cipher(_)) => 1,
             Self::AccountRequired => 64,
-            Self::Pass(SnapshotError::AlreadyRunning) => EXIT_LATER,
-            Self::Spend(_) | Self::Persistence(_) | Self::Pass(_) => 1,
+            Self::Connect(_) | Self::Pass(SnapshotError::AlreadyRunning) => EXIT_LATER,
+            Self::Terminal(_) | Self::Spend(_) | Self::Persistence(_) | Self::Pass(_) => 1,
         }
+    }
+}
+
+/// The scopes that a smaller grant lacks. They are names of the configuration and no secret.
+fn missing_scopes(error: &FlowError) -> String {
+    match error {
+        FlowError::Downgrade { missing_scopes } => {
+            format!("; missing: {}", missing_scopes.join(" "))
+        }
+        _ => String::new(),
     }
 }
 
@@ -469,9 +496,9 @@ fn describe_stop(reason: StopReason) -> String {
         let _ = write!(text, " until {}", resets_at.format("%Y-%m-%dT%H:%M:%SZ"));
     }
     let action = match reason {
-        StopReason::GrantRevoked => "; connect the X account again",
+        StopReason::GrantRevoked => "; `connect` the X account again",
         StopReason::PermissionRefused => {
-            "; connect the X account with the scopes users.read, tweet.read and bookmark.read"
+            "; `connect` the X account again with the scopes users.read, tweet.read and bookmark.read"
         }
         StopReason::ClientRejected => "; check oauth.client_id and oauth.client_secret",
         StopReason::CreditsExhausted => {
