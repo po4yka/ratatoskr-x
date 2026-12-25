@@ -33,6 +33,11 @@ contacts the provider.
 - The cap of a class is given to its gate. The two configuration keys above are the only configured values; there
   is no separate key for writes.
 
+## Money
+
+Requests that X bills have a second gate, the daily limit in posts and in money, see
+[live-bookmark-source](live-bookmark-source.md#daily-limit).
+
 ## Inspection
 
 - A dry run can ask whether a cost would fit now. The answer uses the same account, class, clock, window and cap

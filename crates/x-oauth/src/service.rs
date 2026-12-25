@@ -269,7 +269,7 @@ impl ConnectionService {
         }
         let response = match self.client.refresh_token(presented).await {
             Ok(response) => response,
-            // A completed provider rejection expires the credential while
+            // A rejected grant expires the credential while
             // retaining the evidence payload, and marks reauthorization.
             Err(FlowError::UpstreamInvalidation) => {
                 x_persistence::credentials::mark_expired_tx(&mut tx, row.id)
@@ -292,21 +292,28 @@ impl ConnectionService {
             }
             Err(other) => return Err(other),
         };
+        // RFC 6749 section 6: an answer without a refresh token leaves the current one in use, so
+        // nothing is retired then.
+        let (refresh_token, retired_hash) = if response.refresh_token.is_empty() {
+            (stored.refresh_token, row.superseded_refresh_hash.clone())
+        } else {
+            let retired = sha256_hex(stored.refresh_token.as_bytes());
+            (response.refresh_token, Some(retired))
+        };
         let rotated = CredentialPayload {
             access_token: response.access_token,
-            refresh_token: response.refresh_token,
+            refresh_token,
         };
         let sealed = self
             .cipher
             .seal(account_id, Purpose::Credential, &rotated.encode());
-        let retired_hash = sha256_hex(stored.refresh_token.as_bytes());
         let expires_at = self.clock.now() + std::time::Duration::from_secs(response.expires_in);
         let applied = x_persistence::credentials::rotate_guarded_tx(
             &mut tx,
             row.id,
             &sealed,
             Some(expires_at),
-            &retired_hash,
+            retired_hash.as_deref(),
             row.superseded_refresh_hash.as_deref(),
         )
         .await

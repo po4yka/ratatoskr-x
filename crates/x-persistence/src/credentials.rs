@@ -132,6 +132,19 @@ pub async fn account_state(
     Ok(state.flatten())
 }
 
+/// The ids of all connected accounts.
+///
+/// # Errors
+/// When the query fails.
+pub async fn connected_accounts(db: &Database) -> Result<Vec<sqlx::types::Uuid>, PersistenceError> {
+    sqlx::query_scalar(
+        "select id from x_archive.accounts where state = 'connected' order by created_at, id",
+    )
+    .fetch_all(db.pool())
+    .await
+    .map_err(PersistenceError::Query)
+}
+
 /// Moves one account to a connection-state vocabulary value at the given instant.
 ///
 /// # Errors
@@ -262,7 +275,7 @@ pub async fn rotate_guarded_tx(
     credential_id: sqlx::types::Uuid,
     new_encrypted_payload: &[u8],
     new_expires_at: Option<sqlx::types::chrono::DateTime<sqlx::types::chrono::Utc>>,
-    retired_hash: &str,
+    retired_hash: Option<&str>,
     expected_superseded: Option<&str>,
 ) -> Result<bool, PersistenceError> {
     let result = sqlx::query(

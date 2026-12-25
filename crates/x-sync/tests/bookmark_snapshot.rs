@@ -302,7 +302,7 @@ async fn keeps_previous_authority_visible_until_complete_swap() {
         .expect("the complete page is accepted");
     let new_snapshot = match outcome {
         SnapshotOutcome::Completed { snapshot_id, .. } => snapshot_id,
-        other @ SnapshotOutcome::Incomplete { .. } => {
+        other => {
             panic!("the complete page must atomically finalize authority, got {other:?}")
         }
     };
@@ -373,7 +373,7 @@ async fn records_unbookmark_observation_without_deleting_the_bookmark() {
         .expect("the replacement snapshot completes");
     let evidence_snapshot = match outcome {
         SnapshotOutcome::Completed { snapshot_id, .. } => snapshot_id,
-        other @ SnapshotOutcome::Incomplete { .. } => {
+        other => {
             panic!("the replacement must complete, got {other:?}")
         }
     };
@@ -456,7 +456,7 @@ async fn reconciles_added_retained_and_removed_counts() {
     )
     .bind(match outcome {
         SnapshotOutcome::Completed { run_id, .. } => run_id,
-        other @ SnapshotOutcome::Incomplete { .. } => {
+        other => {
             panic!("expected completion, got {other:?}")
         }
     })
@@ -514,9 +514,8 @@ async fn resumes_from_checkpoint_after_mid_run_provider_failure() {
         .run(account, &interrupted, None)
         .await
         .expect("a provider failure must produce a resumable run");
-    let run_id = match first {
-        SnapshotOutcome::Incomplete { run_id } => run_id,
-        SnapshotOutcome::Completed { .. } => panic!("the interrupted run must not complete"),
+    let SnapshotOutcome::Incomplete { run_id, .. } = first else {
+        panic!("the interrupted run must not complete");
     };
     let checkpoint: Option<String> =
         sqlx::query_scalar("select checkpoint from x_archive.sync_runs where id = $1")

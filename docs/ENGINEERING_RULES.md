@@ -51,7 +51,8 @@ Current behaviour: [`bookmark-snapshot`](specs/bookmark-snapshot.md),
 - Do not fetch an unchanged referenced post or its media again without need.
 - A sync plan has to be aware of its cost, and the cost has to be observable.
 
-Current behaviour: [`api-budget`](specs/api-budget.md).
+Current behaviour: [`api-budget`](specs/api-budget.md) and
+[`live-bookmark-source`](specs/live-bookmark-source.md).
 
 ## Posts, media and links
 

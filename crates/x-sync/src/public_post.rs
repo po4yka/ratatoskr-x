@@ -14,9 +14,10 @@ use x_normalize::normalize::normalize;
 
 /// The request parameters of the lookup (CONTRACTS.md S10 CD5), one list per query member.
 const EXPANSIONS: &str = "author_id,attachments.media_keys,referenced_tweets.id";
-const TWEET_FIELDS: &str = "created_at,text,entities,note_tweet,lang,conversation_id,public_metrics,referenced_tweets,attachments";
-const USER_FIELDS: &str = "username,name";
-const MEDIA_FIELDS: &str = "type,url,preview_image_url,width,height,alt_text,duration_ms";
+pub(crate) const TWEET_FIELDS: &str = "created_at,text,entities,note_tweet,lang,conversation_id,public_metrics,referenced_tweets,attachments";
+pub(crate) const USER_FIELDS: &str = "username,name";
+pub(crate) const MEDIA_FIELDS: &str =
+    "type,url,preview_image_url,width,height,alt_text,duration_ms";
 
 /// The response body is capped so a hostile or broken endpoint cannot exhaust memory.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
