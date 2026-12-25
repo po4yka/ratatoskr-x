@@ -279,7 +279,8 @@ async fn remove_source(
 ) -> Result<bool, ComplianceRevalidationError> {
     let removed = sqlx::query(
         "update x_archive.social_sources \
-         set removed_at = $3, removal_reason = 'retention_policy', updated_at = now() \
+         set removed_at = $3, removal_reason = 'retention_policy', snapshot = null, \
+         updated_at = now() \
          where account_id = $1 and social_source_id = $2 and removed_at is null",
     )
     .bind(account_id)

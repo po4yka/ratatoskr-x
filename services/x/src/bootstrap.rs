@@ -31,11 +31,11 @@ pub enum BootstrapError {
     /// The daily limit or a price does not allow one paid read of a captured post.
     #[error("paid reads of captured posts were rejected: {0}")]
     PaidReads(#[from] x_sync::PublicReaderError),
-    /// The admin listener could not bind, or it failed.
-    #[error("the admin listener failed")]
+    /// The admin or the product listener could not bind, or it failed.
+    #[error("a listener failed")]
     Listener(#[source] std::io::Error),
-    /// The admin listener still had an open request at the end of the shutdown window.
-    #[error("the admin listener did not stop within the shutdown window")]
+    /// A listener still had an open request at the end of the shutdown window.
+    #[error("a listener did not stop within the shutdown window")]
     ListenerOpen,
     /// A task still worked at the end of the shutdown window and was aborted.
     #[error("the service did not stop cleanly: {0}")]

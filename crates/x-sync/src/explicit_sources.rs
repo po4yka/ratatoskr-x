@@ -305,7 +305,7 @@ fn text_digest(provider_post_id: &str, known: &KnownSource) -> Result<Value, Pub
 }
 
 /// The address of a post. X redirects the form without a handle to the right author.
-fn permalink(provider_post_id: &str, author_handle: Option<&str>) -> String {
+pub(crate) fn permalink(provider_post_id: &str, author_handle: Option<&str>) -> String {
     let author = author_handle.unwrap_or("i");
     format!("https://x.com/{author}/status/{provider_post_id}")
 }

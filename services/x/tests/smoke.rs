@@ -229,6 +229,7 @@ fn spawn_service(database: &TestDatabase, broker: &Broker, port: u16, with_token
     let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-x"));
     command
         .env("RATATOSKR__ADMIN__LISTEN_ADDR", format!("{HOST}:{port}"))
+        .env("RATATOSKR__API__LISTEN_ADDR", format!("{HOST}:0"))
         .env(
             "RATATOSKR__DATABASE__URL",
             format!("{base}/{}", database.name()),

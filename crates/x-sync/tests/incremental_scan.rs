@@ -410,3 +410,52 @@ async fn scheduled_scan_command_uses_the_platform_type_grammar() {
 
     assert_eq!(selected, ScheduledScan::FullSnapshot);
 }
+
+#[tokio::test]
+async fn a_source_keeps_the_text_of_its_owner_and_the_start_of_the_run_that_found_it() {
+    let Ok(test) = TestDatabase::create().await else {
+        return;
+    };
+    let database = &test.database;
+    let account = test
+        .seed_account("library-owner")
+        .await
+        .expect("the account is seeded");
+    let service = service(database.clone());
+    seed_known_bookmark(&service, account).await;
+    // The scan stops after its first page, and a later process continues the run.
+    for outcome in [
+        vec![
+            Ok(page("newer", Some("two"))),
+            Err(BookmarkSourceError::Unavailable),
+        ],
+        vec![Ok(page("older", Some("three"))), Ok(page("known", None))],
+    ] {
+        service
+            .run(account, &FakeBookmarkPageSource::new(outcome))
+            .await
+            .expect("the scan ends");
+    }
+    sqlx::query("update x_archive.posts set text = 'a text of another account'")
+        .execute(database.pool())
+        .await
+        .expect("the shared rows change");
+    let found: Vec<(String, String, bool)> = sqlx::query_as(
+        "select post.provider_id, source.snapshot ->> 'text', \
+           source.collected_at = (select max(started_at) from x_archive.sync_runs) \
+         from x_archive.social_sources source \
+         join x_archive.posts post on post.id = source.post_id order by post.provider_id",
+    )
+    .fetch_all(database.pool())
+    .await
+    .expect("the sources are readable");
+    assert_eq!(
+        found,
+        [("known", false), ("newer", true), ("older", true)].map(|(id, last_run)| (
+            id.to_owned(),
+            format!("bookmark {id}"),
+            last_run
+        ))
+    );
+    test.cleanup().await.expect("the test database is dropped");
+}

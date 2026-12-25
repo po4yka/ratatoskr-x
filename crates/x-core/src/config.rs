@@ -20,6 +20,8 @@ pub const ENV_PREFIX: &str = "RATATOSKR__";
 pub struct XConfig {
     /// The admin listener that serves process-state endpoints.
     pub admin: AdminConfig,
+    /// The product listener that serves the read routes to Edge.
+    pub api: ApiConfig,
     /// The `PostgreSQL` database this service owns its schema in.
     pub database: DatabaseConfig,
     /// Structured logging and metrics output.
@@ -225,6 +227,15 @@ pub struct AdminConfig {
     pub listen_addr: String,
 }
 
+/// Product listener settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApiConfig {
+    /// Loopback socket address such as `127.0.0.1:8094`. The listener trusts the user that Edge
+    /// names in a header, so no other host may reach it.
+    pub listen_addr: String,
+}
+
 /// Database settings.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,6 +271,9 @@ impl Default for XConfig {
         Self {
             admin: AdminConfig {
                 listen_addr: "127.0.0.1:9087".to_owned(),
+            },
+            api: ApiConfig {
+                listen_addr: "127.0.0.1:8094".to_owned(),
             },
             database: DatabaseConfig {
                 url: "postgres://x:x@127.0.0.1:5432/x".to_owned(),
@@ -480,6 +494,14 @@ fn validate(config: &XConfig) -> Violations {
         .is_err()
     {
         violations.push("admin.listen_addr must be a socket address such as 127.0.0.1:9087");
+    }
+    if !config
+        .api
+        .listen_addr
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|address| address.ip().is_loopback())
+    {
+        violations.push("api.listen_addr must be a loopback socket address such as 127.0.0.1:8094");
     }
     if config.database.url.is_empty() {
         violations.push("database.url must not be empty");

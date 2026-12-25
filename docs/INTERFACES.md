@@ -2,6 +2,9 @@
 
 ## Inbound
 
+The loopback product listener serves the [read routes](specs/read-routes.md) under `/v1/x` and `GET /v1/capabilities` to
+Platform's Edge.
+
 OAuth connect/callback/refresh/revoke, bookmark sync/full snapshot, folder sync, bookmark add/remove, compliance revalidation, and operation commands.
 
 ## Outbound

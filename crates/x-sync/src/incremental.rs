@@ -296,6 +296,7 @@ impl IncrementalScanService {
         let unpublished = crate::social_sources::publish_bookmark_sources(
             &mut transaction,
             run.account_id,
+            run.id,
             posts.values().copied(),
             observation_time,
         )

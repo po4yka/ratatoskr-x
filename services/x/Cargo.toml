@@ -20,7 +20,9 @@ async-nats.workspace = true
 axum.workspace = true
 chrono.workspace = true
 metrics.workspace = true
+ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
+ratatoskr-identifiers.workspace = true
 ratatoskr-operation-contracts.workspace = true
 ratatoskr-service-runtime.workspace = true
 ratatoskr-x-budget.workspace = true
@@ -32,6 +34,7 @@ ratatoskr-x-oauth.workspace = true
 ratatoskr-x-persistence.workspace = true
 ratatoskr-x-sync.workspace = true
 ratatoskr-x-telemetry.workspace = true
+serde.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync"] }
@@ -49,6 +52,7 @@ ratatoskr-social-contracts.workspace = true
 wiremock.workspace = true
 nkeys = "0.6.0"
 reqwest.workspace = true
+tower.workspace = true
 
 [lints]
 workspace = true

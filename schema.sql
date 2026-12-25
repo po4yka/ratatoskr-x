@@ -432,13 +432,20 @@ CREATE TABLE IF NOT EXISTS x_archive.social_sources (
     saved_authority       text NOT NULL CHECK (saved_authority IN ('authoritative_platform_state',
                                                                      'explicit_user_capture')),
     captured_at           timestamptz NOT NULL,
+    -- The start of the run that first saw the post. It orders the list of the owner and never
+    -- changes.
+    collected_at          timestamptz NOT NULL DEFAULT now(),
+    -- The last published snapshot. The read routes use it and not x_archive.posts, which another
+    -- account can change to a text that this owner may not read.
+    snapshot              jsonb,
     removed_at            timestamptz,
     removal_reason        text CHECK (removal_reason IN ('retention_policy')),
     created_at            timestamptz NOT NULL DEFAULT now(),
     updated_at            timestamptz NOT NULL DEFAULT now(),
     UNIQUE (account_id, post_id),
     UNIQUE (account_id, social_source_id),
-    CHECK ((removed_at IS NULL) = (removal_reason IS NULL))
+    CHECK ((removed_at IS NULL) = (removal_reason IS NULL)),
+    CHECK (removed_at IS NULL OR snapshot IS NULL)
 );
 
 -- Retained source revisions are the durable basis for idempotent captured and

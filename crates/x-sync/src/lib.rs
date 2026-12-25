@@ -8,6 +8,7 @@ mod explicit_sources;
 mod folders;
 mod incremental;
 mod knowledge;
+pub mod library;
 mod listing;
 mod official_bookmarks;
 mod pages;
@@ -373,6 +374,7 @@ impl BookmarkSnapshotService {
         let unpublished = social_sources::publish_bookmark_sources(
             &mut transaction,
             run.account_id,
+            run.id,
             posts.values().copied(),
             observed_at,
         )

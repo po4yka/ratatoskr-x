@@ -327,6 +327,8 @@ Platform pre-provisions the fixed `ratatoskr_x_browser_capture` pull durable. X 
 
 The operator listener (`/health/live`, `/health/ready`, `/metrics`, `/version`) defaults to `127.0.0.1:9087`, a host-only allocation; port `8080` belongs to the Edge public API.
 
+The product listener defaults to `127.0.0.1:8094` and accepts a loopback address only. It serves `GET /v1/x/posts`, `GET /v1/x/posts/{source_id}` and `GET /v1/capabilities` to Platform's Edge, for the user that Edge names ([`read-routes`](docs/specs/read-routes.md)).
+
 ## Security invariants
 
 1. X tokens remain inside this service.
