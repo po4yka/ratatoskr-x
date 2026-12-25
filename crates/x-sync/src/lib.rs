@@ -3,6 +3,8 @@
 mod articles;
 mod compliance;
 mod envelopes;
+mod explicit_intake;
+mod explicit_sources;
 mod folders;
 mod incremental;
 mod knowledge;
@@ -28,12 +30,14 @@ pub use compliance::{
     ComplianceSourceError,
 };
 pub use envelopes::QueueError;
+pub use explicit_intake::{CaptureMethod, CaptureRequest, accept_capture, refuse_capture};
 pub use public_capture::{
-    CapturePolicy, CaptureRunSummary, PublicCaptureError, PublicCaptureWorker,
+    CapturePolicy, CaptureRunSummary, PublicCaptureError, PublicCaptureWorker, PublicReader,
+    PublicReaderError,
 };
 pub use public_post::{
-    AppBearerResolver, PublicAuthor, PublicPost, PublicPostConfigError, PublicPostFailure,
-    PublicPostResolver,
+    AppBearerResolver, PublicAnswer, PublicAuthor, PublicPost, PublicPostConfigError,
+    PublicPostFailure, PublicPostResolver, ReturnedResources,
 };
 
 pub use listing::{RunTotals, run_totals};

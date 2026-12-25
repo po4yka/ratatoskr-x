@@ -236,12 +236,14 @@ fn public_capture_counters_must_be_positive() {
         ("public_capture.max_attempts", Value::from(0_u32)),
         ("public_capture.batch_size", Value::from(0_u32)),
         ("public_capture.poll_interval_seconds", Value::from(0_u64)),
+        ("public_capture.post_price_microusd", Value::from(0_u32)),
+        ("public_capture.user_price_microusd", Value::from(0_u32)),
     ]);
     let error = XConfig::extract_from(&figment).expect_err("zero-valued counters must be refused");
     let ConfigError::Invalid { violations } = error else {
         panic!("a semantic rejection must be Invalid");
     };
-    assert_eq!(violations.len(), 3, "{violations}");
+    assert_eq!(violations.len(), 5, "{violations}");
 }
 
 #[test]
@@ -252,28 +254,45 @@ fn public_capture_unknown_keys_are_still_refused() {
 }
 
 #[test]
-fn a_configured_bus_requires_the_bearer_token_path() {
+fn paid_reads_of_captures_need_no_key_until_a_bearer_token_is_configured() {
     let without = XConfig::extract_from(&figment_with(&[])).expect("defaults must load");
-    let error = without
-        .require_public_capture_token_path()
-        .expect_err("a bus without the public-capture credential cannot complete work");
-    assert_eq!(error.exit_code(), 78, "EX_CONFIG");
-    assert!(
-        error.report().contains("public_capture.bearer_token_path"),
-        "{}",
-        error.report()
+    assert_eq!(
+        without.paid_capture_reads().expect("no token is no error"),
+        None
     );
 
-    let with = XConfig::extract_from(&figment_with(&[(
+    let token = (
         "public_capture.bearer_token_path",
         Value::from("/run/secrets/ratatoskr-x-bearer"),
-    )]))
-    .expect("an absolute token path loads");
-    assert_eq!(
-        with.require_public_capture_token_path()
-            .expect("the path is present"),
-        "/run/secrets/ratatoskr-x-bearer"
     );
+    let unlimited =
+        XConfig::extract_from(&figment_with(std::slice::from_ref(&token))).expect("the path loads");
+    let error = unlimited
+        .paid_capture_reads()
+        .expect_err("a paid read without a limit is refused");
+    assert_eq!(error.exit_code(), 78, "EX_CONFIG");
+    let limits = [
+        ("live_bookmarks.daily_post_limit", 500_u32),
+        ("live_bookmarks.daily_cost_limit_microusd", 2_000_000),
+        ("public_capture.post_price_microusd", 5_000),
+        ("public_capture.user_price_microusd", 10_000),
+    ];
+    for (key, _) in limits {
+        assert!(error.report().contains(key), "{}", error.report());
+    }
+
+    let mut keys = vec![token];
+    keys.extend(limits.map(|(key, value)| (key, Value::from(value))));
+    let reads = XConfig::extract_from(&figment_with(&keys))
+        .expect("the keys load")
+        .paid_capture_reads()
+        .expect("the reads are limited")
+        .expect("a token is configured");
+    assert_eq!(reads.bearer_token_path, "/run/secrets/ratatoskr-x-bearer");
+    assert_eq!(reads.limits.daily_posts, 500);
+    assert_eq!(reads.limits.daily_cost_microusd, 2_000_000);
+    assert_eq!(reads.limits.post_price_microusd, 5_000);
+    assert_eq!(reads.limits.user_price_microusd, 10_000);
 }
 
 /// A throwaway self-signed certificate; only its PEM framing matters to the loader. It lives in its

@@ -63,8 +63,14 @@ pub struct TombstoneConfig {
 pub struct PublicCaptureConfig {
     /// Base URL of the X API; `https` only.
     pub api_base_url: String,
-    /// Absolute path of the app-only bearer token file; required wherever the bus is configured.
+    /// Absolute path of the app-only bearer token file. Without it the service asks X nothing and
+    /// preserves a link without a text.
     pub bearer_token_path: Option<String>,
+    /// The price of one returned post. A captured post is no owned read, so it can cost more than
+    /// a bookmark.
+    pub post_price_microusd: Option<u32>,
+    /// The price of one returned author.
+    pub user_price_microusd: Option<u32>,
     /// Resolution attempts before a transient failure becomes terminal.
     pub max_attempts: u32,
     /// Captures claimed per worker pass.
@@ -101,7 +107,7 @@ pub struct LiveBookmarksConfig {
     pub media_price_microusd: Option<u32>,
 }
 
-/// The limits and prices of [`LiveBookmarksConfig`], all present.
+/// The daily limit of the X app and the prices of one paid lane, all present.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LiveBookmarkLimits {
     /// The most posts of one UTC day.
@@ -112,6 +118,15 @@ pub struct LiveBookmarkLimits {
     pub post_price_microusd: u32,
     /// The price of one author.
     pub user_price_microusd: u32,
+}
+
+/// What a paid read of a captured post needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaidCaptureReads {
+    /// Absolute path of the app-only bearer token file.
+    pub bearer_token_path: String,
+    /// The daily limit of the X app and the prices of a captured post.
+    pub limits: LiveBookmarkLimits,
 }
 
 /// Credential-protection settings.
@@ -286,6 +301,8 @@ impl Default for XConfig {
             public_capture: PublicCaptureConfig {
                 api_base_url: "https://api.x.com".to_owned(),
                 bearer_token_path: None,
+                post_price_microusd: None,
+                user_price_microusd: None,
                 max_attempts: 5,
                 batch_size: 8,
                 poll_interval_seconds: 2,
@@ -309,26 +326,49 @@ impl Default for XConfig {
 }
 
 impl XConfig {
-    /// The absolute bearer-token path the public-capture worker needs.
-    ///
-    /// The service always runs a broker consumer, and a consumer without the surface that
-    /// finishes its work would report ready while every capture stays queued (CONTRACTS.md S02
-    /// rule 5), so the service refuses to start without the credential.
+    /// What a paid read of a captured post needs, or [`None`] when no bearer token is configured
+    /// and nothing is read.
     ///
     /// # Errors
-    /// [`ConfigError::Invalid`] when `public_capture.bearer_token_path` is not configured.
-    pub fn require_public_capture_token_path(&self) -> Result<&str, ConfigError> {
-        self.public_capture
-            .bearer_token_path
-            .as_deref()
-            .ok_or_else(|| {
-                let mut violations = Violations::default();
-                violations.push(
-                    "public_capture.bearer_token_path is required when the bus is configured: \
-                 explicit captures cannot be resolved without the app-only credential",
-                );
-                ConfigError::Invalid { violations }
+    /// [`ConfigError::Invalid`] naming every missing key, when a bearer token is configured without
+    /// a daily limit or a price: such a read would cost money that nobody limits.
+    pub fn paid_capture_reads(&self) -> Result<Option<PaidCaptureReads>, ConfigError> {
+        let Some(path) = &self.public_capture.bearer_token_path else {
+            return Ok(None);
+        };
+        let mut violations = Violations::default();
+        let mut require = |key: &str, value: Option<u32>| {
+            value.unwrap_or_else(|| {
+                violations.push(format!(
+                    "{key} is required for paid reads of captured posts and has no default"
+                ));
+                0
             })
+        };
+        let (capture, app) = (&self.public_capture, &self.live_bookmarks);
+        let limits = LiveBookmarkLimits {
+            daily_posts: require("live_bookmarks.daily_post_limit", app.daily_post_limit),
+            daily_cost_microusd: require(
+                "live_bookmarks.daily_cost_limit_microusd",
+                app.daily_cost_limit_microusd,
+            ),
+            post_price_microusd: require(
+                "public_capture.post_price_microusd",
+                capture.post_price_microusd,
+            ),
+            user_price_microusd: require(
+                "public_capture.user_price_microusd",
+                capture.user_price_microusd,
+            ),
+        };
+        if violations.is_empty() {
+            Ok(Some(PaidCaptureReads {
+                bearer_token_path: path.clone(),
+                limits,
+            }))
+        } else {
+            Err(ConfigError::Invalid { violations })
+        }
     }
 
     /// Checks every key that connecting an account needs.
@@ -563,6 +603,14 @@ fn validate_public_capture(config: &PublicCaptureConfig, violations: &mut Violat
         .is_some_and(|path| !path.starts_with('/'))
     {
         violations.push("public_capture.bearer_token_path must be an absolute path");
+    }
+    for (key, value) in [
+        ("post_price_microusd", config.post_price_microusd),
+        ("user_price_microusd", config.user_price_microusd),
+    ] {
+        if value == Some(0) {
+            violations.push(format!("public_capture.{key} must be at least 1 when set"));
+        }
     }
     if config.max_attempts == 0 {
         violations.push("public_capture.max_attempts must be at least 1");

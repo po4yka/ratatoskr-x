@@ -85,9 +85,7 @@ fn the_shipped_example_loads() {
     .expect("deploy/systemd/x.conf.example is shipped");
     let suffix = uuid::Uuid::now_v7().simple();
     let seed = std::env::temp_dir().join(format!("ratatoskr-x-example-{suffix}.nkey"));
-    let token = std::env::temp_dir().join(format!("ratatoskr-x-example-{suffix}.token"));
     std::fs::write(&seed, "seed").expect("the seed stand-in is written");
-    std::fs::write(&token, "token").expect("the token stand-in is written");
 
     let shipped = environment_pairs(&example);
     let value_of = |key: &str| {
@@ -107,9 +105,6 @@ fn the_shipped_example_loads() {
         .iter()
         .map(|(key, value)| match key.as_str() {
             "RATATOSKR__BUS__NKEY_SEED_PATH" => (key.clone(), seed.display().to_string()),
-            "RATATOSKR__PUBLIC_CAPTURE__BEARER_TOKEN_PATH" => {
-                (key.clone(), token.display().to_string())
-            }
             _ => (key.clone(), value.clone()),
         })
         .collect();
@@ -122,9 +117,32 @@ fn the_shipped_example_loads() {
     assert_eq!(config.bus.nkey_seed_path, seed.display().to_string());
     assert_eq!(
         config
-            .require_public_capture_token_path()
-            .expect("the bus is configured, so the token path is required"),
-        token.display().to_string()
+            .paid_capture_reads()
+            .expect("no paid key is half set"),
+        None,
+        "the example starts without a paid key"
+    );
+    // The owner removes the comment signs once the keys exist. All of them together must load.
+    let optional = example
+        .lines()
+        .filter_map(|line| line.strip_prefix("# RATATOSKR__"))
+        .filter(|line| {
+            line.starts_with("LIVE_BOOKMARKS__DAILY")
+                || (line.starts_with("PUBLIC_CAPTURE__") && !line.contains("EXTRA_CA_FILE"))
+        })
+        .map(|line| format!("RATATOSKR__{line}"))
+        .collect::<Vec<String>>()
+        .join("\n");
+    let mut paid = substituted.clone();
+    paid.extend(environment_pairs(&optional));
+    let reads = XConfig::extract_from(&figment_from(&paid))
+        .expect("the optional keys are valid")
+        .paid_capture_reads()
+        .expect("the example names every key of a paid read")
+        .expect("the example names the token");
+    assert_eq!(
+        reads.bearer_token_path,
+        "/etc/ratatoskr/x-public-capture.token"
     );
     assert_eq!(config.public_capture.api_base_url, "https://api.x.com");
     assert_eq!(
@@ -136,7 +154,6 @@ fn the_shipped_example_loads() {
         (5, 8, 2)
     );
     let _ = std::fs::remove_file(&seed);
-    let _ = std::fs::remove_file(&token);
 }
 
 /// The shared database every Ratatoskr service connects to as its own role (XR-021 CONTRACTS.md
@@ -154,7 +171,6 @@ fn the_example_names_the_shared_database_and_the_role_file_exists() {
     let seed = std::env::temp_dir().join(format!("ratatoskr-x-shared-{suffix}.nkey"));
     let token = std::env::temp_dir().join(format!("ratatoskr-x-shared-{suffix}.token"));
     std::fs::write(&seed, "seed").expect("the seed stand-in is written");
-    std::fs::write(&token, "token").expect("the token stand-in is written");
     let substituted: Vec<(String, String)> = environment_pairs(&example)
         .into_iter()
         .map(|(key, value)| match key.as_str() {
@@ -167,7 +183,6 @@ fn the_example_names_the_shared_database_and_the_role_file_exists() {
     let config = XConfig::extract_from(&figment_from(&substituted))
         .expect("the shipped example is a valid configuration");
     let _ = std::fs::remove_file(&seed);
-    let _ = std::fs::remove_file(&token);
 
     assert_eq!(
         config.database.url, SHARED_DATABASE_URL,

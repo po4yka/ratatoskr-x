@@ -15,11 +15,12 @@ use ratatoskr_x::bootstrap::BootstrapError;
 use ratatoskr_x::bus::{connect_bus, spawn_bus_tasks, spawn_outbox_upkeep};
 use tokio_util::sync::CancellationToken;
 use x_budget::gate::SystemClock;
-use x_core::config::{BusConfig, XConfig};
+use x_budget::spend::{ResourcePrices, Spend, SpendGate};
+use x_core::config::{BusConfig, LiveBookmarkLimits, XConfig};
 use x_http::admin::{RuntimeState, admin_router};
 use x_persistence::database::Database;
 use x_persistence::removal_acknowledgement::ResendPolicy;
-use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker};
+use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker, PublicReader};
 
 /// How long the listener and the tasks get to finish after the shutdown started. It is longer than
 /// the 10 s of one call to the X API, so a paid answer is still stored.
@@ -42,9 +43,12 @@ fn read_bearer_token(path: &str) -> Result<String, BootstrapError> {
 /// Returns the failing subsystem's typed error; the caller maps it to an exit status.
 async fn run() -> Result<(), BootstrapError> {
     let config = x_core::config::load()?;
-    // The service always runs a broker consumer, so it must also be able to finish the work: no
-    // credential, no start (CONTRACTS.md S02 rule 5).
-    let bearer_token = read_bearer_token(config.require_public_capture_token_path()?)?;
+    // A wrong key stops the start. No key at all does not: a link is then preserved without a text.
+    let reads = config
+        .paid_capture_reads()?
+        .map(|reads| Ok((read_bearer_token(&reads.bearer_token_path)?, reads.limits)))
+        .transpose()
+        .map_err(|error: BootstrapError| error)?;
 
     let telemetry = x_telemetry::build(config.telemetry.log_format, &config.telemetry.log_filter)?;
     let render_handle = telemetry.metrics_handle.clone();
@@ -58,7 +62,7 @@ async fn run() -> Result<(), BootstrapError> {
 
     let database = Database::connect(&config.database.url, config.database.max_connections).await?;
     database.apply_schema().await?;
-    let worker = capture_worker(&config, &database, &bearer_token)?;
+    let worker = capture_worker(&config, &database, reads)?;
     let listener = tokio::net::TcpListener::bind(&config.admin.listen_addr)
         .await
         .map_err(BootstrapError::Listener)?;
@@ -116,34 +120,48 @@ async fn run() -> Result<(), BootstrapError> {
     Ok(())
 }
 
-/// Builds the worker that resolves queued captures through the app-only API.
+/// Builds the worker that finishes queued captures, with the paid reader when `reads` holds the
+/// bearer token and the limits for it.
 fn capture_worker(
     config: &XConfig,
     database: &Database,
-    bearer_token: &str,
+    reads: Option<(String, LiveBookmarkLimits)>,
 ) -> Result<PublicCaptureWorker, BootstrapError> {
-    // Read once; `x_core::config` already checked that the file exists and holds a certificate.
-    let extra_ca = config
-        .public_capture
-        .extra_ca_file
-        .as_deref()
-        .map(std::fs::read)
-        .transpose()
-        .map_err(BootstrapError::ExtraCa)?;
-    let resolver = AppBearerResolver::new(
-        &config.public_capture.api_base_url,
-        bearer_token,
-        extra_ca.as_deref(),
-    )
-    .map_err(|error| BootstrapError::PublicCapture(error.to_string()))?;
+    let capture = &config.public_capture;
+    let reader = if let Some((bearer_token, limits)) = reads {
+        // Read once; `x_core::config` already checked that the file exists and holds a
+        // certificate.
+        let extra_ca = capture
+            .extra_ca_file
+            .as_deref()
+            .map(std::fs::read)
+            .transpose()
+            .map_err(BootstrapError::ExtraCa)?;
+        let resolver =
+            AppBearerResolver::new(&capture.api_base_url, &bearer_token, extra_ca.as_deref())
+                .map_err(|error| BootstrapError::PublicCapture(error.to_string()))?;
+        let limit = Spend {
+            posts: i64::from(limits.daily_posts),
+            cost_microusd: i64::from(limits.daily_cost_microusd),
+        };
+        let prices = ResourcePrices {
+            post_microusd: limits.post_price_microusd,
+            user_microusd: limits.user_price_microusd,
+            media_microusd: None,
+        };
+        let spend = SpendGate::new(database.clone(), limit, Arc::new(SystemClock));
+        Some(PublicReader::new(Arc::new(resolver), spend, prices)?)
+    } else {
+        tracing::info!(
+            "no bearer token is configured: a captured link without a text stays without one"
+        );
+        None
+    };
     Ok(PublicCaptureWorker::new(
         database.clone(),
-        Arc::new(resolver),
+        reader,
         Arc::new(SystemClock),
-        CapturePolicy::new(
-            config.public_capture.max_attempts,
-            config.public_capture.batch_size,
-        ),
+        CapturePolicy::new(capture.max_attempts, capture.batch_size),
     ))
 }
 

@@ -1,11 +1,14 @@
 //! A provider deletion found by a later capture removes the owner's source (XR-021 CONTRACTS.md
 //! R2-09).
 
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
 use ratatoskr_operation_contracts::OperationStatus;
-use ratatoskr_social_contracts::SocialSourceRemoved;
+use ratatoskr_social_contracts::{SocialSourceCaptured, SocialSourceRemoved};
 use uuid::Uuid;
 use x_persistence::test_support::TestDatabase;
-use x_sync::PublicPostFailure;
+use x_sync::{PublicAnswer, PublicPostFailure};
 
 use crate::support::*;
 
@@ -17,28 +20,26 @@ async fn source_ids(test: &TestDatabase, owner: Uuid) -> Vec<Uuid> {
         .expect("the sources are readable")
 }
 
+/// A known text is not asked for again, so X can deny a published source only when the text of the
+/// browser came while X answered.
 #[tokio::test]
-async fn a_recapture_of_a_deleted_post_removes_the_owner_source_and_queues_removal() {
+async fn a_deleted_post_removes_the_source_of_its_owner_and_queues_the_removal() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let (owner, other) = (uuid(9, 1), uuid(9, 2));
-    seed_capture(&test, 1, owner).await;
-    seed_capture(&test, 2, other).await;
-    let resolver = ScriptedResolver::new([Ok(post("Kept text.")), Ok(post("Kept text."))]);
-    let clock = TestClock::at(START);
-    let worker = worker(&test, &resolver, &clock);
-    worker.run_due_once().await.expect("both owners preserve");
-    let removed_id = *source_ids(&test, owner)
-        .await
-        .first()
-        .expect("the owner preserved a source");
+    capture_text(&test.database, 1, other, "Kept text.").await;
     let untouched_id = *source_ids(&test, other)
         .await
         .first()
         .expect("the other tenant preserved a source");
 
     let deleted = seed_capture(&test, 3, owner).await;
-    let resolver = ScriptedResolver::new([Err(PublicPostFailure::Deleted)]);
-    let summary = self::worker(&test, &resolver, &clock)
+    let resolver = Arc::new(LateAnswer {
+        database: test.database.clone(),
+        owner,
+        browser_text: "Kept text.",
+        answer: PublicAnswer::free(PublicPostFailure::Deleted),
+    });
+    let summary = worker(&test, &resolver, &TestClock::at(START))
         .run_due_once()
         .await
         .expect("the pass completes");
@@ -49,6 +50,7 @@ async fn a_recapture_of_a_deleted_post_removes_the_owner_source_and_queues_remov
         "the owner source is gone"
     );
     assert_eq!(source_ids(&test, other).await, vec![untouched_id]);
+    let removed_id = published_source(&test, owner).await;
     let removals = envelopes(&test, "social.source.removed.v1").await;
     let [removal] = removals.as_slice() else {
         panic!("exactly one removal, got {}", removals.len());
@@ -84,20 +86,25 @@ async fn a_recapture_of_a_deleted_post_removes_the_owner_source_and_queues_remov
     test.cleanup().await.expect("cleanup drops the database");
 }
 
+/// The source of the one captured fact of `owner`.
+async fn published_source(test: &TestDatabase, owner: Uuid) -> Uuid {
+    let tenant = format!("user:{owner}");
+    envelopes(test, "social.source.captured.v1")
+        .await
+        .iter()
+        .filter(|fact| fact.tenant_id.map(|id| id.to_string()).as_ref() == Some(&tenant))
+        .map(|fact| fact.payload_as::<SocialSourceCaptured>().expect("a fact"))
+        .map(|fact| fact.source.social_source_id.0)
+        .next()
+        .expect("the owner has a captured fact")
+}
+
 #[tokio::test]
 async fn a_first_capture_of_a_deleted_post_removes_nothing() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = uuid(9, 1);
     let other = uuid(9, 2);
-    seed_capture(&test, 1, other).await;
-    worker(
-        &test,
-        &ScriptedResolver::new([Ok(post("Someone else's source."))]),
-        &TestClock::at(START),
-    )
-    .run_due_once()
-    .await
-    .expect("another tenant preserves the post");
+    capture_text(&test.database, 1, other, "Someone else's source.").await;
     let queued_before = envelopes(&test, "social.source.removed.v1").await.len();
 
     let capture = seed_capture(&test, 2, owner).await;
@@ -126,14 +133,10 @@ async fn inaccessible_and_transient_outcomes_remove_nothing() {
     let owner = uuid(9, 1);
     seed_capture(&test, 1, owner).await;
     let clock = TestClock::at(START);
-    worker(
-        &test,
-        &ScriptedResolver::new([Ok(post("Kept text."))]),
-        &clock,
-    )
-    .run_due_once()
-    .await
-    .expect("the owner preserves the post");
+    worker_with(&test, None, &clock)
+        .run_due_once()
+        .await
+        .expect("the link is preserved without a reader");
     let kept = source_ids(&test, owner).await;
     assert_eq!(kept.len(), 1);
 
@@ -167,50 +170,46 @@ async fn inaccessible_and_transient_outcomes_remove_nothing() {
 }
 
 #[tokio::test]
-async fn a_restored_post_is_preserved_again_as_a_new_source() {
+async fn a_link_of_a_deleted_post_goes_without_a_fact_and_a_restored_post_is_a_new_source() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = uuid(9, 1);
     let clock = TestClock::at(START);
     seed_capture(&test, 1, owner).await;
-    worker(
-        &test,
-        &ScriptedResolver::new([Ok(post("Before the deletion."))]),
-        &clock,
-    )
-    .run_due_once()
-    .await
-    .expect("the first preservation");
+    worker_with(&test, None, &clock)
+        .run_due_once()
+        .await
+        .expect("the link is preserved without a reader");
     let first = source_ids(&test, owner).await;
+    assert_eq!(first.len(), 1);
+
     seed_capture(&test, 2, owner).await;
-    worker(
-        &test,
-        &ScriptedResolver::new([Err(PublicPostFailure::Deleted)]),
-        &clock,
-    )
-    .run_due_once()
-    .await
-    .expect("the deletion");
+    let resolver = ScriptedResolver::new([
+        Err(PublicPostFailure::Deleted),
+        Ok(post("After the restore.")),
+    ]);
+    let worker = worker(&test, &resolver, &clock);
+    worker.run_due_once().await.expect("the deletion");
     assert_eq!(source_ids(&test, owner).await, [] as [Uuid; 0]);
+    assert!(
+        envelopes(&test, "social.source.removed.v1")
+            .await
+            .is_empty(),
+        "no consumer ever learned about the link"
+    );
+    let removed_at: DateTime<Utc> = sqlx::query_scalar(
+        "select removed_at from x_archive.explicit_source_removals where owner = $1",
+    )
+    .bind(owner)
+    .fetch_one(test.database.pool())
+    .await
+    .expect("the time of the deletion stays");
+    assert_eq!(removed_at, clock.current());
 
     seed_capture(&test, 3, owner).await;
-    worker(
-        &test,
-        &ScriptedResolver::new([Ok(post("After the restore."))]),
-        &clock,
-    )
-    .run_due_once()
-    .await
-    .expect("the restored post");
-
+    worker.run_due_once().await.expect("the restored post");
     let restored = source_ids(&test, owner).await;
     assert_eq!(restored.len(), 1);
     assert_ne!(restored, first, "a new source identity");
-    let captured = envelopes(&test, "social.source.captured.v1").await;
-    assert_eq!(captured.len(), 2, "the restore is a captured fact again");
-    assert_eq!(
-        envelopes(&test, "social.source.removed.v1").await.len(),
-        1,
-        "the earlier deletion was the only removal"
-    );
+    assert_eq!(envelopes(&test, "social.source.captured.v1").await.len(), 1);
     test.cleanup().await.expect("cleanup drops the database");
 }

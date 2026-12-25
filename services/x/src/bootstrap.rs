@@ -28,6 +28,9 @@ pub enum BootstrapError {
     /// The public post resolver could not be built.
     #[error("the public post resolver could not start: {0}")]
     PublicCapture(String),
+    /// The daily limit or a price does not allow one paid read of a captured post.
+    #[error("paid reads of captured posts were rejected: {0}")]
+    PaidReads(#[from] x_sync::PublicReaderError),
     /// The admin listener could not bind, or it failed.
     #[error("the admin listener failed")]
     Listener(#[source] std::io::Error),
@@ -41,13 +44,15 @@ pub enum BootstrapError {
 
 impl BootstrapError {
     /// The process exit status this failure maps to: `EX_CONFIG` (78) for configuration rejection
-    /// and a missing credential, one for every other failing subsystem.
+    /// and an unusable credential, one for every other failing subsystem.
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Config(_) | Self::BearerToken(_) | Self::BearerTokenEmpty | Self::ExtraCa(_) => {
-                78
-            }
+            Self::Config(_)
+            | Self::BearerToken(_)
+            | Self::BearerTokenEmpty
+            | Self::ExtraCa(_)
+            | Self::PaidReads(_) => 78,
             Self::Telemetry(_)
             | Self::Persistence(_)
             | Self::Bus(_)

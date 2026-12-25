@@ -3,14 +3,15 @@
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_operation_contracts::OperationStatus;
 use ratatoskr_social_contracts::{SocialSourceCaptured, SocialSourceUpdated};
+use std::sync::Arc;
 use uuid::Uuid;
 use x_persistence::test_support::TestDatabase;
-use x_sync::{PublicPost, PublicPostFailure};
+use x_sync::{CaptureRunSummary, PublicAnswer, PublicPost, PublicPostFailure};
 
 use crate::support::*;
 
 #[tokio::test]
-async fn a_preserved_capture_publishes_the_owner_source_and_reports_once() {
+async fn a_read_post_is_published_and_its_operation_is_handed_over_once() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = uuid(9, 1);
     let capture = seed_capture(&test, 1, owner).await;
@@ -19,7 +20,7 @@ async fn a_preserved_capture_publishes_the_owner_source_and_reports_once() {
     let worker = worker(&test, &resolver, &clock);
 
     let summary = worker.run_due_once().await.expect("the pass completes");
-    assert_eq!((summary.claimed, summary.preserved), (1, 1));
+    assert_eq!((summary.claimed, summary.handed_over), (1, 1));
 
     let (source_id, stored_owner, stored_text): (Uuid, Uuid, String) =
         sqlx::query_as("select social_source_id, owner, text from x_archive.explicit_sources")
@@ -28,8 +29,8 @@ async fn a_preserved_capture_publishes_the_owner_source_and_reports_once() {
             .expect("exactly one owner source exists");
     assert_eq!(stored_owner, owner);
     assert_eq!(stored_text, "A public post.");
-    assert_captured_fact(&test, owner, source_id).await;
-    assert_success_report(&test, &capture, source_id).await;
+    assert_captured_fact(&test, &capture, source_id).await;
+    assert_handed_over(&test, &capture, source_id).await;
 
     let state = capture_state(&test, capture.capture_id).await;
     assert_eq!((state.0.as_str(), state.3), ("resolved", true));
@@ -59,98 +60,97 @@ async fn a_preserved_capture_publishes_the_owner_source_and_reports_once() {
 }
 
 #[tokio::test]
-async fn recapturing_the_same_post_reports_success_and_updates_only_when_the_text_changed() {
+async fn a_known_text_is_not_paid_for_again_and_the_new_operation_is_handed_over() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let owner = uuid(9, 1);
-    let first = seed_capture(&test, 1, owner).await;
-    let resolver = ScriptedResolver::new([
-        Ok(post("Version one.")),
-        Ok(post("Version one.")),
-        Ok(post("Version two.")),
-    ]);
-    let clock = TestClock::at(START);
-    let worker = worker(&test, &resolver, &clock);
-    worker.run_due_once().await.expect("the first capture");
-    let source_id: Uuid =
-        sqlx::query_scalar("select social_source_id from x_archive.explicit_sources")
-            .fetch_one(test.database.pool())
-            .await
-            .expect("the source exists");
-
+    seed_capture(&test, 1, owner).await;
     let second = seed_capture(&test, 2, owner).await;
-    worker
+    let resolver = ScriptedResolver::new([Ok(post("Version one."))]);
+    let clock = TestClock::at(START);
+
+    let summary = worker(&test, &resolver, &clock)
         .run_due_once()
         .await
-        .expect("the unchanged recapture");
-    assert_eq!(
-        envelopes(&test, "social.source.captured.v1").await.len(),
-        1,
-        "no second captured event"
-    );
-    assert_eq!(
-        envelopes(&test, "social.source.updated.v1").await.len(),
-        0,
-        "unchanged content emits nothing"
-    );
-    let reported = reports(&test).await;
-    assert_eq!(reported.len(), 2, "the new operation still gets its report");
-    assert_eq!(
-        reported
-            .get(1)
-            .expect("the element exists")
-            .1
-            .operation_id
-            .0,
-        second.operation_id
-    );
-    assert_eq!(
-        reported.get(1).expect("the element exists").1.status,
-        OperationStatus::Succeeded
-    );
-    assert_eq!(
-        reported
-            .get(1)
-            .expect("the element exists")
-            .1
-            .results
-            .first()
-            .expect("the element exists")
-            .target
-            .to_wire(),
-        format!("social_source:{source_id}"),
-        "the same owner keeps one source identity"
-    );
+        .expect("the pass completes");
 
-    let third = seed_capture(&test, 3, owner).await;
-    worker.run_due_once().await.expect("the changed recapture");
-    let updated = envelopes(&test, "social.source.updated.v1").await;
-    assert_eq!(updated.len(), 1, "changed content emits one updated event");
-    let event: SocialSourceUpdated = updated
+    assert_eq!((summary.claimed, summary.handed_over), (2, 2));
+    assert_eq!(resolver.calls(), 1, "one text is read once");
+    let captured: SocialSourceCaptured = envelopes(&test, "social.source.captured.v1")
+        .await
         .first()
-        .expect("the element exists")
+        .expect("a captured fact")
         .payload_as()
-        .expect("an updated payload");
-    assert_eq!(
-        serde_json::to_value(event.source).expect("serializes")["text"],
-        "Version two."
-    );
-    let current: String = sqlx::query_scalar("select text from x_archive.explicit_sources")
+        .expect("a captured payload");
+    let updated = envelopes(&test, "social.source.updated.v1").await;
+    let [updated] = updated.as_slice() else {
+        panic!("exactly one updated fact, got {}", updated.len());
+    };
+    let updated: SocialSourceUpdated = updated.payload_as().expect("an updated payload");
+    assert_ne!(captured.operation_id, updated.operation_id);
+    assert_eq!(captured.source, updated.source, "nothing about it changed");
+    let operations: Vec<Uuid> = reports(&test)
+        .await
+        .iter()
+        .map(|(_, report)| {
+            assert_eq!(report.status, OperationStatus::Running);
+            report.operation_id.0
+        })
+        .collect();
+    assert_eq!(operations.len(), 2);
+    assert!(operations.contains(&second.operation_id));
+    test.cleanup().await.expect("cleanup drops the database");
+}
+
+/// The text of the browser arrives while X answers.
+async fn a_browser_text_meets(answer: PublicAnswer) -> (TestDatabase, CaptureRunSummary) {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let owner = uuid(9, 1);
+    seed_capture(&test, 1, owner).await;
+    let resolver = Arc::new(LateAnswer {
+        database: test.database.clone(),
+        owner,
+        browser_text: "What the browser showed.",
+        answer,
+    });
+    let summary = worker(&test, &resolver, &TestClock::at(START))
+        .run_due_once()
+        .await
+        .expect("the pass completes");
+    (test, summary)
+}
+
+async fn current_text(test: &TestDatabase) -> (String, String) {
+    sqlx::query_as("select text, text_origin from x_archive.explicit_sources")
         .fetch_one(test.database.pool())
         .await
-        .expect("one source row");
-    assert_eq!(current, "Version two.");
-    assert_eq!(reports(&test).await.len(), 3);
-    assert_eq!(
-        reports(&test)
-            .await
-            .get(2)
-            .expect("the element exists")
-            .1
-            .operation_id
-            .0,
-        third.operation_id
-    );
-    assert_eq!(first.owner, owner);
+        .expect("one source with a text")
+}
+
+#[tokio::test]
+async fn a_text_of_the_api_wins_over_one_of_the_browser_whichever_comes_first() {
+    let expected = ("What X says.".to_owned(), "official_api".to_owned());
+    let (test, summary) = a_browser_text_meets(answer(Ok(post("What X says.")))).await;
+    assert_eq!(summary.handed_over, 1);
+    assert_eq!(current_text(&test).await, expected);
+
+    capture_text(
+        &test.database,
+        91,
+        uuid(9, 1),
+        "A later text of the browser.",
+    )
+    .await;
+
+    assert_eq!(current_text(&test).await, expected);
+    let texts: Vec<String> = envelopes(&test, "social.source.updated.v1")
+        .await
+        .iter()
+        .map(|fact| {
+            let fact: SocialSourceUpdated = fact.payload_as().expect("an updated payload");
+            fact.source.text.expect("a text").to_string()
+        })
+        .collect();
+    assert_eq!(texts, ["What X says.", "What X says."]);
     test.cleanup().await.expect("cleanup drops the database");
 }
 
@@ -170,7 +170,7 @@ async fn two_tenants_capturing_one_public_post_get_distinct_sources_and_their_ow
         .run_due_once()
         .await
         .expect("the pass completes");
-    assert_eq!(summary.preserved, 2);
+    assert_eq!(summary.handed_over, 2);
 
     let sources: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "select social_source_id, owner from x_archive.explicit_sources order by owner",
@@ -310,7 +310,7 @@ async fn assert_unrepresentable_post_ends_unavailable(unrepresentable: PublicPos
         .await
         .expect("a post the contract cannot represent does not fail the pass");
     assert_eq!(
-        (summary.claimed, summary.unavailable, summary.preserved),
+        (summary.claimed, summary.unavailable, summary.handed_over),
         (2, 1, 1),
         "the poison capture ends, the next capture in the batch is still served"
     );

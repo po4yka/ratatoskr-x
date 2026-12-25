@@ -2,7 +2,7 @@
 
 The `social.source.*` events that this service writes for preserved X posts. Consumers can replay them without
 reading the X schema. This file covers posts from account synchronization;
-[explicit-capture](explicit-capture.md) covers posts that a user saved with the browser extension.
+[explicit-capture](explicit-capture.md) covers posts that a user saved with the browser extension or as a link.
 
 ## Events
 
@@ -11,7 +11,7 @@ reading the X schema. This file covers posts from account synchronization;
   projection.
 - The envelopes are built with the pinned `ratatoskr-social-contracts` revision, and the tests validate them
   against the committed fixtures of that revision.
-- A post counts as changed when its content digest changes. The digest is SHA-256 over the provider id, the
+- A synchronized post counts as changed when its content digest changes. The digest is SHA-256 over the provider id, the
   text (the long text when there is one), the publication time, the availability, the author, the expanded
   links and the provenance.
 - Planned: publish a change back to an earlier version. The schema stores a digest once for each source, so today
@@ -25,9 +25,11 @@ reading the X schema. This file covers posts from account synchronization;
 - A source belongs to one account and one post. Its `social_source_id` is a stable UUID that Ratatoskr
   assigns; it is not the X post id.
 - A source from bookmark synchronization has acquisition `official_api` and saved authority
-  `authoritative_platform_state`. An explicit capture keeps `browser_extension` and `explicit_user_capture`
-  from its command and claims no bookmark membership. It publishes only what the public request returned for
-  that owner, never a row synchronized for another account.
+  `authoritative_platform_state`. An explicit capture keeps `browser_extension` or `sent_link` and
+  `explicit_user_capture` from its command and claims no bookmark membership. It publishes only what the captures of
+  that owner gave, never a row synchronized for another account.
+- A fact of an explicit capture carries the `operation_id` that waits for its analysis and names the command as its
+  cause. A fact of the synchronization has neither.
 - The capture time is the instant of the observation. The publication time of the post is never used for it.
 - `upstream_availability` is `available` for an active post, `deleted_upstream` for a deleted one and
   `unavailable` for every other state.
@@ -36,7 +38,8 @@ reading the X schema. This file covers posts from account synchronization;
 
 - The source, its revision and its outbox event commit together, in the transaction that stores the page. If
   the outbox record cannot be written, neither the change nor the event exists.
-- An unchanged observation keeps one source and adds no event. A redelivered explicit command adds none either.
+- An unchanged observation of the synchronization keeps one source and adds no event. A new capture of a post whose
+  text is known adds an `updated` event for its operation. A redelivered command adds none.
 - Sources are published for each stored bookmark page, before the snapshot completes, because the content of
   a page is valid also when the snapshot fails.
 - A source that was removed emits no later captured or updated event, see
