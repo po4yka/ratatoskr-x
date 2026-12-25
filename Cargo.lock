@@ -2262,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-ai-archive-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "hex",
  "ratatoskr-error-contracts",
@@ -2279,7 +2279,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-document-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
@@ -2292,7 +2292,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-error-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -2307,7 +2307,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-event-envelope"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -2322,7 +2322,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-identifiers"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "regex",
@@ -2336,7 +2336,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-operation-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
  "jiff",
  "ratatoskr-ai-archive-contracts",
@@ -2352,10 +2352,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "ratatoskr-service-runtime"
+version = "0.1.0"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
+dependencies = [
+ "async-nats",
+ "futures-util",
+ "ratatoskr-event-envelope",
+ "ratatoskr-identifiers",
+ "ratatoskr-operation-contracts",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "ratatoskr-social-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34#3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=07e556c54b702f70137860d53cacd18e63926edc#07e556c54b702f70137860d53cacd18e63926edc"
 dependencies = [
+ "ratatoskr-ai-archive-contracts",
  "ratatoskr-error-contracts",
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
@@ -2380,6 +2401,7 @@ dependencies = [
  "nkeys 0.6.0",
  "ratatoskr-event-envelope",
  "ratatoskr-operation-contracts",
+ "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
  "ratatoskr-x-budget",
  "ratatoskr-x-capture",
@@ -2393,6 +2415,7 @@ dependencies = [
  "sqlx",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
  "wiremock",
@@ -2414,13 +2437,11 @@ dependencies = [
 name = "ratatoskr-x-capture"
 version = "0.1.0"
 dependencies = [
- "async-nats",
  "chrono",
- "futures-util",
- "metrics",
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
  "ratatoskr-operation-contracts",
+ "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
  "ratatoskr-x-persistence",
  "serde_json",
@@ -2447,6 +2468,7 @@ name = "ratatoskr-x-http"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "ratatoskr-service-runtime",
  "ratatoskr-x-core",
  "serde",
  "tokio",
@@ -2487,12 +2509,15 @@ dependencies = [
 name = "ratatoskr-x-persistence"
 version = "0.1.0"
 dependencies = [
+ "metrics",
  "ratatoskr-event-envelope",
+ "ratatoskr-service-runtime",
  "ratatoskr-x-persistence",
  "serde_json",
  "sqlx",
  "thiserror",
  "tokio",
+ "tokio-util",
  "uuid",
 ]
 
@@ -2507,6 +2532,7 @@ dependencies = [
  "ratatoskr-event-envelope",
  "ratatoskr-identifiers",
  "ratatoskr-operation-contracts",
+ "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
  "ratatoskr-x-budget",
  "ratatoskr-x-core",
@@ -2523,6 +2549,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-rustls",
+ "tokio-util",
  "tracing",
  "uuid",
  "wiremock",

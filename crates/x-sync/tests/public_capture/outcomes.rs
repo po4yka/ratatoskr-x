@@ -2,7 +2,7 @@
 
 use ratatoskr_event_envelope::EventEnvelope;
 use ratatoskr_operation_contracts::OperationStatus;
-use ratatoskr_social_contracts::SocialSourceUpdated;
+use ratatoskr_social_contracts::{SocialSourceCaptured, SocialSourceUpdated};
 use uuid::Uuid;
 use x_persistence::test_support::TestDatabase;
 use x_sync::{PublicPost, PublicPostFailure};
@@ -52,7 +52,7 @@ async fn a_preserved_capture_publishes_the_owner_source_and_reports_once() {
     );
     assert_eq!(resolver.calls(), 1);
     assert_eq!(
-        count(&test, "select count(*) from x_archive.outbox_events").await,
+        count(&test, "select count(*) from x_archive.outbox").await,
         2
     );
     test.cleanup().await.expect("cleanup drops the database");
@@ -260,8 +260,8 @@ async fn terminal_failure(failure: PublicPostFailure) -> (String, String, bool, 
     let social = count(
         &test,
         "select (select count(*) from x_archive.explicit_sources) \
-              + (select count(*) from x_archive.outbox_events \
-                  where event_type like 'social.source.%')",
+              + (select count(*) from x_archive.outbox \
+                  where subject like 'evt.social.source.%')",
     )
     .await;
     test.cleanup().await.expect("cleanup drops the database");
@@ -351,8 +351,8 @@ async fn assert_unrepresentable_post_ends_unavailable(unrepresentable: PublicPos
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "select count(*) from x_archive.outbox_events \
-              where event_type like 'social.source.%' \
+            "select count(*) from x_archive.outbox \
+              where subject like 'evt.social.source.%' \
                 and payload->>'tenant_id' = $1"
         )
         .bind(format!("user:{}", poison.owner))
@@ -455,14 +455,14 @@ async fn a_protected_post_another_tenant_synced_is_never_published_to_the_captur
     assert_eq!(
         count(
             &test,
-            "select count(*) from x_archive.outbox_events where event_type like 'social.source.%'"
+            "select count(*) from x_archive.outbox where subject like 'evt.social.source.%'"
         )
         .await,
         0
     );
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
-            "select count(*) from x_archive.outbox_events where payload::text like $1"
+            "select count(*) from x_archive.outbox where payload::text like $1"
         )
         .bind(format!("%{PROTECTED_TEXT}%"))
         .fetch_one(test.database.pool())
@@ -541,4 +541,25 @@ async fn a_terminal_capture_leaves_no_future_next_attempt_at() {
         );
         test.cleanup().await.expect("cleanup drops the database");
     }
+}
+
+#[tokio::test]
+async fn a_fact_happens_when_x_writes_it_and_not_when_the_browser_captured_the_post() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    seed_capture(&test, 1, uuid(9, 1)).await;
+    let resolver = ScriptedResolver::new([Ok(post("A late read."))]);
+    let clock = TestClock::at(START);
+    worker(&test, &resolver, &clock)
+        .run_due_once()
+        .await
+        .expect("the pass completes");
+
+    let facts = envelopes(&test, "social.source.captured.v1").await;
+    let [fact] = facts.as_slice() else {
+        panic!("exactly one captured fact, got {}", facts.len());
+    };
+    assert_eq!(fact.occurred_at.to_string(), START);
+    let event: SocialSourceCaptured = fact.payload_as().expect("a captured payload");
+    assert_eq!(event.source.captured_at.to_string(), "2026-08-27T09:30:00Z");
+    test.cleanup().await.expect("cleanup drops the database");
 }

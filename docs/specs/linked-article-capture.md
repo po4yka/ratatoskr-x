@@ -25,14 +25,14 @@ every post that links to it. Posts from [explicit-capture](explicit-capture.md) 
 
 - The command carries the correlation `article_capture:<id>`. The report arrives through the durable
   `ratatoskr_x_extractor_reports`.
-- A report is accepted only when all of this holds: the producer is `ratatoskr-extractor`, the status is
-  `succeeded`, the correlation and operation are known, the tenant is the owner of the capture, and the result is
-  a `content.document` with a document id and a Document IR blob that `ratatoskr-extractor` owns.
-- The capture then becomes `completed` and stores the document id and the BlobRef. Every linked post reads the
-  result from the capture. A redelivery changes nothing.
-- A report with a foreign owner, a malformed BlobRef or an unknown correlation attaches nothing and leaves no
-  applied inbox record.
-- Planned: a `failed` report sets the capture to `failed`. Today it is acknowledged and ignored, so the capture stays
-  `requested`.
+- The report decides by its status. It counts only when the producer is `ratatoskr-extractor`, the correlation and
+  operation are known, and the tenant is the owner of the capture.
+- `succeeded` and `partially_succeeded` make the capture `completed`, with the document id and the BlobRef of the
+  result `content.document`. The Document IR blob must belong to `ratatoskr-extractor`. Every linked post reads the
+  result from the capture.
+- `failed` and `cancelled` make the capture `failed`. The service does not ask for that link again.
+- Only a `requested` capture changes. A redelivery or a later report changes nothing.
+- A report that is not about a capture of this service is skipped. A malformed report of the Extractor, or a success
+  without a valid document, is terminated and attaches nothing.
 
 Tests: `crates/x-sync/tests/article_capture.rs`, `services/x/tests/extractor_reports.rs`.

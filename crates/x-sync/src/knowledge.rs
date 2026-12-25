@@ -7,6 +7,9 @@ use sqlx::types::Uuid;
 
 use x_persistence::database::Database;
 
+/// The name under which the inbox records a completion.
+const CONSUMER: &str = "knowledge_analysis";
+
 /// Replay admission for one Knowledge completion fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnowledgeAnalysisAdmission {
@@ -99,20 +102,17 @@ impl KnowledgeAnalysisService {
             return Err(KnowledgeIntegrationError::InvalidCompletion);
         }
 
-        let event_id = envelope.event_id.to_string();
-        let claimed: Option<Uuid> = sqlx::query_scalar(
-            "insert into x_archive.inbox_events \
-               (source, event_type, event_id, payload, consumed_at) \
-             values ('ratatoskr-knowledge', $1, $2, $3::jsonb, now()) \
-             on conflict (event_id) do nothing returning id",
-        )
-        .bind(SocialSourceAnalysisCompleted::EVENT_TYPE)
-        .bind(&event_id)
-        .bind(serialized_event)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(KnowledgeIntegrationError::Query)?;
-        if claimed.is_none() {
+        let first_delivery = x_persistence::outbox::inbox()
+            .map_err(KnowledgeIntegrationError::Query)?
+            .record(
+                &mut transaction,
+                CONSUMER,
+                envelope.event_id.0,
+                &format!("evt.{}", SocialSourceAnalysisCompleted::EVENT_TYPE),
+            )
+            .await
+            .map_err(KnowledgeIntegrationError::Query)?;
+        if !first_delivery {
             transaction
                 .commit()
                 .await
@@ -126,7 +126,7 @@ impl KnowledgeAnalysisService {
              values ($1, $2, $3::jsonb, $4) \
              on conflict (social_source_id, content_digest) do nothing returning id",
         )
-        .bind(event_id)
+        .bind(envelope.event_id.to_string())
         .bind(completion.social_source_id.0)
         .bind(digest.to_string())
         .bind(completed_at)

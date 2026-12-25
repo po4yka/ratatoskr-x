@@ -14,13 +14,17 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ratatoskr_document_contracts::{CaptureUrl, ContentCaptureRequested};
 use ratatoskr_event_envelope::CommandEnvelope;
+use ratatoskr_service_runtime::{Incoming, Processor as _};
 use sha2::{Digest as _, Sha256};
 use x_budget::gate::{BudgetClass, BudgetGate, Clock};
+use x_persistence::outbox;
 use x_persistence::test_support::TestDatabase;
 use x_sync::{
     ArticleCaptureService, BookmarkPage, BookmarkPageSource, BookmarkSnapshotService,
-    BookmarkSourceError, select_external_expanded_urls,
+    BookmarkSourceError, ExtractorReportHandler, select_external_expanded_urls,
 };
+
+const DURABLE: &str = "ratatoskr_x_extractor_reports";
 
 #[test]
 fn external_expanded_urls_are_selected_once_and_x_urls_are_excluded() {
@@ -63,8 +67,8 @@ async fn bookmark_entity_expanded_url_queues_extractor_with_source_provenance() 
         .expect("the bookmark snapshot completes");
 
     let row: Option<(serde_json::Value, String, String)> = sqlx::query_as(
-        "select payload, correlation_id, causation_id from x_archive.outbox_events \
-         where event_type = 'content.capture.requested.v1'",
+        "select payload, payload->>'correlation_id', payload->>'causation_id' from x_archive.outbox \
+         where subject = 'cmd.content.capture.requested.v1'",
     )
     .fetch_optional(test.database.pool())
     .await
@@ -105,11 +109,11 @@ async fn article_capture_row_is_a_complete_command_envelope() {
         .expect("the bookmark snapshot completes");
 
     let row: (uuid::Uuid, String, serde_json::Value, String) = sqlx::query_as(
-        "select outbox.id, outbox.aggregate, outbox.payload, capture.id::text \
-         from x_archive.outbox_events outbox \
+        "select outbox.message_id, outbox.payload->>'aggregate_id', outbox.payload, capture.id::text \
+         from x_archive.outbox outbox \
          join x_archive.article_captures capture \
-           on outbox.correlation_id = capture.correlation_id \
-         where outbox.event_type = 'content.capture.requested.v1'",
+           on outbox.payload->>'correlation_id' = capture.correlation_id \
+         where outbox.subject = 'cmd.content.capture.requested.v1'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -184,14 +188,14 @@ async fn changed_expanded_entity_updates_source_and_queues_new_capture() {
         .expect("the changed bookmark snapshot completes");
 
     let capture_urls: Vec<String> = sqlx::query_scalar(
-        "select payload->'payload'->>'url' from x_archive.outbox_events \
-         where event_type = 'content.capture.requested.v1' order by created_at, id",
+        "select payload->'payload'->>'url' from x_archive.outbox \
+         where subject = 'cmd.content.capture.requested.v1' order by position",
     )
     .fetch_all(test.database.pool())
     .await
     .expect("the extractor command URLs are readable");
     let updated_events: i64 = sqlx::query_scalar(
-        "select count(*) from x_archive.outbox_events where event_type = 'social.source.updated.v1'",
+        "select count(*) from x_archive.outbox where subject = 'evt.social.source.updated.v1'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -304,8 +308,8 @@ async fn equivalent_links_across_posts_create_one_capture_command_and_two_links(
         .await
         .expect("post link count is readable");
     let commands: i64 = sqlx::query_scalar(
-        "select count(*) from x_archive.outbox_events \
-         where event_type = 'content.capture.requested.v1'",
+        "select count(*) from x_archive.outbox \
+         where subject = 'cmd.content.capture.requested.v1'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -380,14 +384,13 @@ async fn correlated_document_ir_outcome_updates_every_linked_post_once() {
         }
     });
 
-    service
-        .consume_extractor_operation_report(&outcome.to_string())
-        .await
-        .expect("the correlated document result applies");
-    service
-        .consume_extractor_operation_report(&outcome.to_string())
-        .await
-        .expect("redelivery is idempotent");
+    assert_eq!(
+        consume(&test, &outcome).await,
+        Some("applied".to_owned()),
+        "the correlated document result applies"
+    );
+    let redelivered = consume(&test, &outcome).await;
+    assert_eq!(redelivered, Some("applied".to_owned()));
 
     let linked_results: i64 = sqlx::query_scalar(
         "select count(*) from x_archive.post_article_links link \
@@ -399,20 +402,12 @@ async fn correlated_document_ir_outcome_updates_every_linked_post_once() {
     .fetch_one(test.database.pool())
     .await
     .expect("completed linked posts are readable");
-    let inbox_count: i64 =
-        sqlx::query_scalar("select count(*) from x_archive.inbox_events where event_id = $1")
-            .bind(event_id.to_string())
-            .fetch_one(test.database.pool())
-            .await
-            .expect("outcome inbox evidence is readable");
-
     test.cleanup().await.expect("cleanup drops the database");
 
     assert_eq!(
         linked_results, 2,
         "the one capture result is visible through both post links"
     );
-    assert_eq!(inbox_count, 1, "the result event is only applied once");
 }
 
 #[tokio::test]
@@ -473,47 +468,116 @@ async fn foreign_or_malformed_outcomes_leave_capture_unapplied() {
         &result,
     );
 
-    assert!(
-        service
-            .consume_extractor_operation_report(&foreign.to_string())
-            .await
-            .is_err(),
-        "a foreign tenant report is rejected"
-    );
-    assert!(
-        service
-            .consume_extractor_operation_report(&malformed.to_string())
-            .await
-            .is_err(),
-        "a result without a Document IR blob is rejected"
-    );
-    assert!(
-        service
-            .consume_extractor_operation_report(&unknown_correlation.to_string())
-            .await
-            .is_err(),
-        "an unknown capture correlation is rejected"
-    );
+    for (what, report, outcome) in [
+        ("of a foreign tenant", foreign, "skipped"),
+        ("without a Document IR blob", malformed, "rejected"),
+        ("of an unknown correlation", unknown_correlation, "skipped"),
+    ] {
+        assert_eq!(
+            consume(&test, &report).await.as_deref(),
+            Some(outcome),
+            "a report {what}"
+        );
+    }
 
     let state: String = sqlx::query_scalar("select state from x_archive.article_captures")
         .fetch_one(test.database.pool())
         .await
         .expect("capture state is readable");
-    let inbox_count: i64 = sqlx::query_scalar("select count(*) from x_archive.inbox_events")
-        .fetch_one(test.database.pool())
-        .await
-        .expect("inbox state is readable");
-
     test.cleanup().await.expect("cleanup drops the database");
 
     assert_eq!(
         state, "requested",
         "rejected outcomes cannot complete the capture"
     );
-    assert_eq!(
-        inbox_count, 0,
-        "rejected outcomes leave no applied inbox evidence"
-    );
+}
+
+/// The Extractor ends a run that it cannot finish without a result, and a document that is too large
+/// for the bus with a result and the status `partially_succeeded`.
+#[tokio::test]
+async fn every_end_that_the_extractor_reports_ends_the_capture() {
+    let document = serde_json::json!([{
+        "result_kind": "content.document",
+        "target": format!("document:{}", uuid::Uuid::now_v7()),
+        "blob": {
+            "owner_service": "ratatoskr-extractor",
+            "digest": {"algorithm": "sha256", "hex": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},
+            "media_type": "application/json",
+            "length_bytes": 42
+        }
+    }]);
+    let error = serde_json::json!({
+        "code": "content.extraction.failed",
+        "message": "The document could not be extracted.",
+        "retryable": false
+    });
+    let ends = [
+        ("queued", serde_json::json!({}), "requested"),
+        ("failed", serde_json::json!({"error": error}), "failed"),
+        ("cancelled", serde_json::json!({}), "failed"),
+        (
+            "partially_succeeded",
+            serde_json::json!({
+                "results": document,
+                "warnings": [{"code": "content.document.not_ingested", "message": "Too large."}]
+            }),
+            "completed",
+        ),
+    ];
+    for (status, members, expected) in ends {
+        let test = TestDatabase::create().await.expect("a disposable database");
+        let account = test
+            .seed_account("article-ends-owner")
+            .await
+            .expect("the account seeds");
+        let source = seed_social_source(&test, account, "article-ends-post").await;
+        ArticleCaptureService::new(test.database.clone())
+            .capture_expanded_links(account, source, &["https://example.test/ends".to_owned()])
+            .await
+            .expect("the capture queues");
+        let (capture, correlation): (uuid::Uuid, String) =
+            sqlx::query_as("select id, correlation_id from x_archive.article_captures")
+                .fetch_one(test.database.pool())
+                .await
+                .expect("the queued capture is readable");
+        let mut report = extractor_outcome(
+            uuid::Uuid::now_v7(),
+            capture,
+            &correlation,
+            account_owner(&test, account).await,
+            &serde_json::Value::Null,
+        );
+        let mut payload = members;
+        payload["operation_id"] = serde_json::json!(capture);
+        payload["status"] = serde_json::json!(status);
+        report["payload"] = payload;
+
+        consume(&test, &report).await;
+
+        let state: String = sqlx::query_scalar("select state from x_archive.article_captures")
+            .fetch_one(test.database.pool())
+            .await
+            .expect("capture state is readable");
+        assert_eq!(state, expected, "after a report with the status {status}");
+        test.cleanup().await.expect("cleanup drops the database");
+    }
+}
+
+/// Delivers `report` as the durable does and returns the outcome that the inbox holds for it.
+async fn consume(test: &TestDatabase, report: &serde_json::Value) -> Option<String> {
+    let subject = "evt.platform.operation.reported.v1";
+    let _ = outbox::processor(&test.database, DURABLE, ExtractorReportHandler)
+        .expect("the processor builds")
+        .process(&Incoming::new(subject, report.to_string()))
+        .await;
+    sqlx::query_scalar(
+        "select outcome from x_archive.inbox where consumer = $1 and message_id::text = $2",
+    )
+    .bind(DURABLE)
+    .bind(report["event_id"].as_str())
+    .fetch_optional(test.database.pool())
+    .await
+    .expect("the inbox is readable")
 }
 
 fn extractor_outcome(

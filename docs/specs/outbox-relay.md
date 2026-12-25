@@ -1,59 +1,53 @@
-# Outbox relay
+# Outbox and background tasks
 
-How rows of `x_archive.outbox_events` reach the broker, how extractor reports come back, and how the service
-reacts when a bus task stops.
+How rows of `x_archive.outbox` reach the broker, how messages come back, and how the service reacts when a
+background task stops. The relay, the inbox, the consumers, the supervision and the readiness come from the crate
+`ratatoskr-service-runtime`. `docs/specs/service-runtime.md` of `ratatoskr-contracts` describes them. This file
+says how this service uses them.
 
 ## Rows
 
 - Every row holds a complete canonical envelope: an `EventEnvelope` for operation reports and social source
   facts, a `CommandEnvelope` with `ContentCaptureRequested` for a linked article.
-- The row id equals the envelope id. The producer is `ratatoskr-x` and the tenant is `user:<owner>`.
-- The linked-article command has the aggregate `operation:<capture id>`, and its idempotency key is the
-  SHA-256 of the capture id.
-- The database accepts only five event types: `platform.operation.reported.v1`,
-  `social.source.captured.v1`, `social.source.updated.v1`, `social.source.removed.v1` and
-  `content.capture.requested.v1`.
+- The `message_id` equals the envelope id and goes out as `Nats-Msg-Id`. The producer is `ratatoskr-x` and the
+  tenant is `user:<owner>`.
+- `occurred_at` of a social fact is the time at which the service writes the fact. It is neither the time of the
+  capture nor the publication time of the post.
+- The linked-article command uses the SHA-256 of the capture id as its idempotency key.
+- The database accepts only five subjects: `evt.platform.operation.reported.v1`,
+  `evt.social.source.captured.v1`, `evt.social.source.updated.v1`, `evt.social.source.removed.v1` and
+  `cmd.content.capture.requested.v1`.
 
 ## Publishing
 
-- Events go to `evt.<event type>`, the command goes to `cmd.content.capture.requested.v1`. The
-  `Nats-Msg-Id` header is the row id.
-- A pass takes at most 32 due rows, oldest first by creation time and id. Passes run every second. The
-  relay waits 5 seconds for each acknowledgement and sets `published_at` only after it.
-- A failed publish leaves the row unpublished and records the attempt, a safe error class
-  (`publish_failed`, `ack_rejected`, `ack_timeout`) and a backoff: 20 s, 40 s, 80 s, 160 s, then 5 minutes.
-- The pass ends at the first such failure. The failed row then waits for its backoff, so the next pass
-  publishes the later rows and one bad row does not block them.
-- An event type without a subject stops the relay and makes readiness false.
+- The relay uses the defaults of the crate with the independent order: a message that fails waits alone, and later
+  messages are still published. So a `queued` report can arrive after the terminal report of its operation.
+- The relay deletes nothing (`keep_published: None`), because a removal that Knowledge has not acknowledged
+  must stay. The task `outbox_upkeep` deletes a published row after 7 days, and a removal only after its
+  [acknowledgement](removal-acknowledgement.md).
+- `x_outbox_undeliverable` shows how many messages are larger than the broker accepts. An operator has to
+  look at them: they are never sent.
 
-## Oversize bodies
+## Tasks
 
-- A body larger than the connected server's `max_payload` minus 1 KiB is refused with the class
-  `payload_too_large` and is not published.
-- The relay sets `undeliverable_at` at once, adds one to the attempt count and goes on with the next row in
-  the same pass. The row is never selected again and does not count toward relay health.
-- `x_outbox_undeliverable_total{class}` counts these rows.
+| Component of `/health/ready` | Task |
+|---|---|
+| `outbox_upkeep` | queues due removals again, refreshes the gauges and deletes old rows, every second |
+| `public_capture` | resolves [explicit captures](explicit-capture.md) |
+| `bus` | the first connection to the broker |
+| `outbox` | the relay |
+| `ratatoskr_x_browser_capture` (the configured name) | the capture commands |
+| `ratatoskr_x_extractor_reports` | the reports for [linked articles](linked-article-capture.md) |
+| `ratatoskr_x_deletion_acks` | the [acknowledgements](removal-acknowledgement.md) of Knowledge |
 
-## Relay health
+- The last four appear with the first connection to the broker.
+- A task that stops logs its error, withdraws readiness and starts again in the same process, after 1 second at
+  first and at most 30 seconds. The process does not exit for it.
+- The relay is not ready while the oldest pending message has 3 failed attempts, or has failed and is older than 300
+  seconds.
+- A consumer whose durable is missing or differs from its specification (one filter, explicit
+  acknowledgement, a wait of 30 seconds) is not ready, and starts when Edge corrects the durable.
+- A message that a handler cannot process because of the database is delivered again.
 
-- The relay is unhealthy while an unpublished, deliverable row has at least 3 failed attempts, or has at
-  least one failed attempt and is older than 300 seconds. It is healthy again when no such row is left.
-- `/health/ready` answers 503 while the relay is unhealthy. The relay keeps running and the process does not
-  exit. `x_outbox_relay_unhealthy_total{class}` counts the changes to unhealthy.
-
-## Extractor reports
-
-- The service consumes `evt.platform.operation.reported.v1` through the durable
-  `ratatoskr_x_extractor_reports` (30 second ack wait) and completes the matching linked-article capture,
-  see [linked-article-capture](linked-article-capture.md).
-- An invalid report, a report for an unknown operation and a report from another producer are acknowledged
-  and ignored. A database error is negatively acknowledged with a 2 second delay.
-
-## A stopped bus task
-
-When the capture consumer, the extractor-report consumer, the deletion-acknowledgement consumer, the capture
-worker or the relay returns before an orderly shutdown, `/health/ready` answers 503 and the process exits
-with an error 2 seconds later. An orderly shutdown gives the tasks 10 seconds to finish.
-
-Tests: `crates/x-capture/tests/outbox_relay.rs`, `services/x/tests/extractor_reports.rs`,
-`services/x/tests/bus_identity.rs`.
+Tests: `crates/x-persistence/tests/messaging_tables.rs`, `services/x/tests/smoke.rs`,
+`services/x/tests/bus_identity.rs`, `services/x/tests/extractor_reports.rs`.

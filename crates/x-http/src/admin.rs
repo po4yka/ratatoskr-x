@@ -4,7 +4,7 @@
 //! supplies, exactly like the sibling services do it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use axum::Json;
 use axum::Router;
@@ -13,73 +13,43 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use ratatoskr_service_runtime::{ComponentState, Readiness};
 use serde::Serialize;
 use x_core::identity;
 
-/// The bus check has not been configured: the service has no broker tasks to wait for.
-const BUS_UNCONFIGURED: u8 = 0;
-/// Every broker task is running.
-const BUS_UP: u8 = 1;
-/// A running broker task reports itself unhealthy, for example a relay that cannot publish.
-const BUS_DOWN: u8 = 2;
-/// A broker task stopped; the service can no longer finish its work. Terminal.
-const BUS_STOPPED: u8 = 3;
-
+/// Bootstrap has not completed.
+const STARTING: u8 = 0;
 /// The lifecycle phase after bootstrap completed.
-const READY: u8 = 1;
+const RUNNING: u8 = 1;
 /// The lifecycle phase once shutdown started; readiness never returns during it.
 const DRAINING: u8 = 2;
 
 /// The Prometheus text exposition media type the `/metrics` endpoint answers with.
 pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
-/// Process lifecycle and dependency-check state shared by the handlers.
+/// Process lifecycle and task state shared by the handlers.
 ///
-/// Readiness succeeds when every named dependency check reports met, and never during drain.
-#[derive(Debug, Default)]
+/// The service is ready while it runs and every component of its supervised tasks is ready. A task
+/// that stops makes its component fail until the supervisor has started it again.
+#[derive(Debug)]
 pub struct RuntimeState {
     lifecycle: AtomicU8,
-    database_ready: AtomicBool,
-    bus: AtomicU8,
+    tasks: Readiness,
 }
 
 impl RuntimeState {
-    /// A fresh state: starting, with every dependency check unmet.
+    /// A starting process. `tasks` holds the components of the supervised tasks.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Marks the database dependency as met.
-    pub fn mark_database_ready(&self) {
-        self.database_ready.store(true, Ordering::Release);
-    }
-
-    /// Records the health that a running broker task reports.
-    ///
-    /// The first call registers the `bus` readiness check; a service without broker tasks never
-    /// calls it and has no such check. A running task reports its health here, so `false` can
-    /// become `true` again. After [`Self::mark_bus_stopped`] the call has no effect.
-    pub fn set_bus_ready(&self, ready: bool) {
-        let next = if ready { BUS_UP } else { BUS_DOWN };
-        // `Err` means the bus is already stopped, which a health report must not undo.
-        let _ = self
-            .bus
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                (current != BUS_STOPPED).then_some(next)
-            });
-    }
-
-    /// Records that a consumer, worker or relay stopped, so the service leaves readiness instead
-    /// of only logging the error. Terminal: the tasks that keep running until the drain cannot
-    /// bring readiness back with [`Self::set_bus_ready`].
-    pub fn mark_bus_stopped(&self) {
-        self.bus.store(BUS_STOPPED, Ordering::Release);
+    pub const fn new(tasks: Readiness) -> Self {
+        Self {
+            lifecycle: AtomicU8::new(STARTING),
+            tasks,
+        }
     }
 
     /// Marks bootstrap complete.
-    pub fn set_ready(&self) {
-        self.lifecycle.store(READY, Ordering::Release);
+    pub fn mark_started(&self) {
+        self.lifecycle.store(RUNNING, Ordering::Release);
     }
 
     /// Marks shutdown as started.
@@ -87,31 +57,22 @@ impl RuntimeState {
         self.lifecycle.store(DRAINING, Ordering::Release);
     }
 
-    /// Whether shutdown has started.
-    #[must_use]
-    pub fn is_draining(&self) -> bool {
-        self.lifecycle.load(Ordering::Acquire) == DRAINING
-    }
-
     fn readiness(&self) -> (bool, Vec<CheckStatus>) {
-        let database = self.database_ready.load(Ordering::Acquire);
-        let mut checks = vec![CheckStatus {
-            name: "database".to_owned(),
-            ready: database,
-        }];
-        let mut ready = database;
-        match self.bus.load(Ordering::Acquire) {
-            BUS_UNCONFIGURED => {}
-            state => {
-                let bus = state == BUS_UP;
-                checks.push(CheckStatus {
-                    name: "bus".to_owned(),
-                    ready: bus,
-                });
-                ready &= bus;
-            }
-        }
-        (!self.is_draining() && ready, checks)
+        let lifecycle = match self.lifecycle.load(Ordering::Acquire) {
+            RUNNING => None,
+            DRAINING => Some("draining"),
+            _ => Some("starting"),
+        };
+        let mut checks = vec![CheckStatus::new("lifecycle", lifecycle)];
+        checks.extend(self.tasks.components().into_iter().map(|(name, state)| {
+            let failure = match state {
+                ComponentState::Ready => None,
+                ComponentState::Down(reason) => Some(reason),
+                _ => Some("unknown"),
+            };
+            CheckStatus::new(name, failure)
+        }));
+        (lifecycle.is_none() && self.tasks.is_ready(), checks)
     }
 }
 
@@ -165,17 +126,30 @@ async fn live() -> Json<Liveness> {
 struct CheckStatus {
     name: String,
     ready: bool,
+    /// The fixed class of the failure, never the text of an error: that can name a host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+impl CheckStatus {
+    fn new(name: impl Into<String>, reason: Option<&'static str>) -> Self {
+        Self {
+            name: name.into(),
+            ready: reason.is_none(),
+            reason,
+        }
+    }
 }
 
 #[derive(Serialize)]
-struct Readiness {
+struct ReadinessBody {
     state: &'static str,
     checks: Vec<CheckStatus>,
 }
 
 async fn ready(State(admin): State<Arc<AdminState>>) -> Response {
     let (is_ready, checks) = admin.runtime.readiness();
-    let body = Readiness {
+    let body = ReadinessBody {
         state: if is_ready { "ready" } else { "not_ready" },
         checks,
     };

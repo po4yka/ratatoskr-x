@@ -13,6 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 axum.workspace      = true
+ratatoskr-service-runtime.workspace = true
 ratatoskr-x-core.workspace = true
 serde.workspace     = true
 

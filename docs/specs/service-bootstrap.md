@@ -30,8 +30,9 @@ to the shared database and broker, and stops.
 - 78: the configuration was rejected, or the public-capture bearer token file is absent, empty or
   unreadable, or the extra CA file is unreadable. No network listener was bound, no HTTP endpoint was
   served, and the reason is on standard error.
-- 1: any other start or runtime failure: telemetry, database, NKey seed, broker, resolver, listener or a
-  stopped bus task.
+- 1: any other start or runtime failure: telemetry, database, resolver or listener, or work that did not end
+  within the shutdown window.
+- The broker is never a reason to exit, and neither is the NKey seed file or a background task that stops.
 - Each failure is a typed error whose type names the subsystem. No failure site builds an error from a
   free-form string.
 
@@ -48,14 +49,22 @@ All four answers carry `Cache-Control: no-store`.
 | Route | Answer |
 |---|---|
 | `GET /health/live` | 200 with `state: live` while the process runs |
-| `GET /health/ready` | 200 with `state: ready`, or 503 with `state: not_ready`; `checks` lists each check with `name` and `ready` |
+| `GET /health/ready` | 200 with `state: ready`, or 503 with `state: not_ready`; `checks` lists each check with `name`, `ready` and, when it fails, `reason` |
 | `GET /metrics` | Prometheus text, `text/plain; version=0.0.4; charset=utf-8` |
 | `GET /version` | service `ratatoskr-x`, crate version, `git_sha` (`unknown` when not stamped) and the declared Rust version of the crate |
 
-- The checks are `database` and `bus`. `database` turns ready once the
-  schema is applied and is not probed again. `bus` follows the relay health and the bus tasks, see
-  [outbox-relay](outbox-relay.md).
-- Readiness is 503 until initialization completes and again while the process drains.
+- The first check is `lifecycle`, with the reason `starting` or `draining`. The others are the components of
+  [outbox-relay](outbox-relay.md). Their reasons are `starting`, `disconnected`, `restarting`, `stopped`,
+  `publish_failed` and `message_overdue`. The service is ready when all of them are.
+- No check probes the database. `outbox_upkeep` uses it every second and fails when it does not answer.
+
+## Start and stop
+
+- The service binds the operator listener and serves it whether or not the broker answers. It tries to connect until it
+  succeeds, after 1 second at first and at most 30 seconds, and reads the NKey seed file for each attempt.
+- On SIGTERM or SIGINT readiness fails at once. The listener and the tasks get 15 seconds to finish, longer than one
+  call to the X API takes. The process then exits with 0, or with 1 when something was still running. The broker
+  delivers an unfinished message again.
 
 ## Bus identity
 
@@ -64,8 +73,8 @@ All four answers carry `Cache-Control: no-store`.
 - `deploy/nats/identity.conf` holds the X entry of the deployed ACL. Under that entry alone, the three
   durables verify and a publish of `evt.platform.operation.reported.v1` is acknowledged.
 - The service consumes `ratatoskr_x_browser_capture`, `ratatoskr_x_extractor_reports` and
-  `ratatoskr_x_deletion_acks`. Edge creates them. The service verifies each one at start, refuses to start
-  when one is missing or different, and never creates one.
+  `ratatoskr_x_deletion_acks`. Edge creates them. The service compares each one with its specification and never
+  creates or changes one.
 
 ## Shared database
 
@@ -80,5 +89,5 @@ All four answers carry `Cache-Control: no-store`.
 the operator address `127.0.0.1:9087`, the database URL above, the bus URL, the NKey seed path, the
 bearer-token path, the API base URL `https://api.x.com`, 5 attempts, batch size 8 and a 2 second poll.
 
-Tests: `services/x/tests/bootstrap.rs`, `services/x/tests/bus_identity.rs`, `crates/x-core/tests/config.rs`,
+Tests: `services/x/tests/bootstrap.rs`, `services/x/tests/smoke.rs`, `services/x/tests/bus_identity.rs`, `crates/x-core/tests/config.rs`,
 `crates/x-http/tests/admin.rs`, `crates/x-telemetry/tests/telemetry.rs`.

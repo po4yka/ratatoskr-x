@@ -36,11 +36,12 @@ ratatoskr-x-capture = { version = "0.1.0", path = "crates/x-capture" }
 
 # The shared social and envelope types must resolve from one immutable source so their Rust
 # nominal identities cannot diverge across the X event boundary.
-ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
-ratatoskr-document-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "3f09d3dba65ec74a8ed434bce2c76ffdbeb46c34" }
+ratatoskr-social-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-event-envelope = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-identifiers = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-operation-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-service-runtime = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
+ratatoskr-document-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "07e556c54b702f70137860d53cacd18e63926edc" }
 
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 async-nats = { version = "0.53.0", default-features = false, features = ["server_2_10", "server_2_11", "server_2_12", "server_2_14", "service", "aws-lc-rs", "jetstream", "nkeys", "crypto", "object-store", "kv", "websockets", "nuid"] }
@@ -66,6 +67,7 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 thiserror = "2.0.22"
 tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tokio-util = "0.7"
 tower = { version = "0.5.3", features = ["util"] }
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", default-features = false, features = [

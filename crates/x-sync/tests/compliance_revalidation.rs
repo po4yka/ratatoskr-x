@@ -152,13 +152,13 @@ fn completion_event(
 
 async fn derived_state_counts(test: &TestDatabase) -> (i64, i64, i64, i64, i64) {
     let queries = [
-        "select count(*) from x_archive.outbox_events \
-         where event_type in ('social.source.captured.v1', 'social.source.updated.v1')",
+        "select count(*) from x_archive.outbox \
+         where subject in ('evt.social.source.captured.v1', 'evt.social.source.updated.v1')",
         "select count(*) from x_archive.social_source_revisions",
         "select count(*) from x_archive.knowledge_analysis_links",
         "select count(*) from x_archive.tombstones",
-        "select count(*) from x_archive.outbox_events \
-         where event_type = 'social.source.removed.v1'",
+        "select count(*) from x_archive.outbox \
+         where subject = 'evt.social.source.removed.v1'",
     ];
     let mut counts = [0; 5];
     for (count, query) in counts.iter_mut().zip(queries) {
@@ -325,7 +325,7 @@ async fn indeterminate_failure_is_ledgered_without_takedown() {
         .await
         .expect("tombstones are readable");
     let removal_events: i64 = sqlx::query_scalar(
-        "select count(*) from x_archive.outbox_events where event_type = 'social.source.removed.v1'",
+        "select count(*) from x_archive.outbox where subject = 'evt.social.source.removed.v1'",
     )
     .fetch_one(test.database.pool())
     .await
@@ -401,8 +401,8 @@ async fn authoritative_deletion_records_tombstone_and_one_knowledge_deletion_req
     .await
     .expect("the tombstone is readable");
     let removal_payloads: Vec<serde_json::Value> = sqlx::query_scalar(
-        "select payload from x_archive.outbox_events \
-         where event_type = 'social.source.removed.v1'",
+        "select payload from x_archive.outbox \
+         where subject = 'evt.social.source.removed.v1'",
     )
     .fetch_all(test.database.pool())
     .await
@@ -457,8 +457,8 @@ async fn compliance_removal_row_is_a_complete_event_envelope() {
         .expect("the authoritative takedown is processed");
 
     let row: (uuid::Uuid, String, serde_json::Value) = sqlx::query_as(
-        "select id, aggregate, payload from x_archive.outbox_events \
-         where event_type = 'social.source.removed.v1'",
+        "select message_id, payload->>'aggregate_id', payload from x_archive.outbox \
+         where subject = 'evt.social.source.removed.v1'",
     )
     .fetch_one(test.database.pool())
     .await

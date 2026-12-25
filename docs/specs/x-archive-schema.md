@@ -23,7 +23,7 @@ that the tables must keep.
 | write-back | `bookmark_write_authorizations`, `bookmark_write_consents`, `bookmark_write_operations`, `bookmark_write_audit_events` |
 | sources | `social_sources`, `social_source_revisions`, `explicit_captures`, `explicit_sources`, `knowledge_analysis_links`, `article_captures`, `post_article_links` |
 | compliance | `compliance_revalidation_ledger`, `tombstones` |
-| messaging | `outbox_events`, `inbox_events` |
+| messaging | `outbox`, `inbox` |
 
 ## Accounts and OAuth
 
@@ -74,15 +74,17 @@ that the tables must keep.
   `requested`, `completed` or `failed`, and an optional document id and Document IR BlobRef. Several posts can refer to it.
 - Ledger rows and tombstones belong to an account and a source. They hold no credential and no provider content.
 
-## Outbox
+## Outbox and inbox
 
-- The key is the id of the envelope, and it has no default. Only these event types are allowed:
-  `platform.operation.reported.v1`, `social.source.captured.v1`, `social.source.updated.v1`, `social.source.removed.v1`,
-  `content.capture.requested.v1`.
-- A row records its publication attempts. `undeliverable_at` marks a row that the broker can never accept; the relay does
-  not select it again.
-- `acknowledged_at`, `ack_outcome` (`applied` or `refused`), `resend_count` (default 0) and `next_resend_at` record the
-  acknowledgement of a removal, see [removal-acknowledgement](removal-acknowledgement.md).
-- A trigger refuses to delete a `social.source.removed.v1` row without `acknowledged_at`. Every other row can be deleted.
+- Both tables have the columns and constraints that `ratatoskr-service-runtime` defines. A test compares them with the
+  schema of the crate.
+- The key of `outbox` is the id of the envelope, and it has no default. `position` holds the order of the inserts. Only the five
+  subjects of [outbox-relay](outbox-relay.md) are allowed.
+- `undeliverable_at` marks a row that the broker can never accept; the relay does not select it again.
+- `acknowledged_at`, `ack_outcome` (`applied` or `refused`) and `resend_count` (default 0) record the
+  acknowledgement of a removal, see [removal-acknowledgement](removal-acknowledgement.md). No other row can use them.
+- A trigger refuses to delete a removal without `acknowledged_at`. Every other row can be deleted.
+- `inbox` holds one row for each consumer and message, with the outcome `applied`, `skipped` or `rejected`. Rows older than 8
+  days are deleted, so no table refers to one.
 
-Tests: `crates/x-persistence/tests/schema.rs`, `crates/x-persistence/tests/removal_delete_guard.rs`.
+Tests: `crates/x-persistence/tests/schema.rs`, `crates/x-persistence/tests/messaging_tables.rs`, `crates/x-persistence/tests/removal_delete_guard.rs`.

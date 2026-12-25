@@ -196,12 +196,12 @@ async fn a_failed_report_rolls_back_the_source_and_the_event_and_the_work_resume
     sqlx::raw_sql(
         "create function x_archive.refuse_reports() returns trigger language plpgsql as $$ \
          begin \
-           if new.event_type = 'platform.operation.reported.v1' then \
+           if new.subject = 'evt.platform.operation.reported.v1' then \
              raise exception 'refused for the test'; \
            end if; \
            return new; \
          end $$; \
-         create trigger refuse_reports before insert on x_archive.outbox_events \
+         create trigger refuse_reports before insert on x_archive.outbox \
          for each row execute function x_archive.refuse_reports();",
     )
     .execute(test.database.pool())
@@ -221,14 +221,14 @@ async fn a_failed_report_rolls_back_the_source_and_the_event_and_the_work_resume
         "the source rolled back with the report"
     );
     assert_eq!(
-        count(&test, "select count(*) from x_archive.outbox_events").await,
+        count(&test, "select count(*) from x_archive.outbox").await,
         0,
         "no social event without its report"
     );
     let state = capture_state(&test, capture.capture_id).await;
     assert_eq!((state.0.as_str(), state.3), ("accepted", false));
 
-    sqlx::raw_sql("drop trigger refuse_reports on x_archive.outbox_events")
+    sqlx::raw_sql("drop trigger refuse_reports on x_archive.outbox")
         .execute(test.database.pool())
         .await
         .expect("the trigger drops");

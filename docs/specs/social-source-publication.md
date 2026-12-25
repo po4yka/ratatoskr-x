@@ -16,6 +16,8 @@ reading the X schema. This file covers posts from account synchronization;
   links and the provenance.
 - Planned: publish a change back to an earlier version. The schema stores a digest once for each source, so today
   that transaction, with the whole page, fails and stores nothing.
+- `occurred_at` is the time at which the service writes the event. `captured_at` in the payload keeps the time of
+  the observation or the capture.
 - Envelope timestamps are RFC 3339 in UTC with `Z`.
 
 ## Identity and provenance

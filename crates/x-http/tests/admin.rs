@@ -10,11 +10,12 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use ratatoskr_service_runtime::Readiness;
 use tower::ServiceExt as _;
 use x_http::admin::{RuntimeState, admin_router};
 
 async fn get(path: &'static str) -> axum::response::Response {
-    let router = admin_router(Arc::new(RuntimeState::new()), String::new);
+    let router = admin_router(Arc::new(RuntimeState::new(Readiness::new())), String::new);
     let request = Request::builder()
         .uri(path)
         .body(Body::empty())
@@ -40,44 +41,73 @@ async fn live_reports_running_state() {
     assert!(body.contains("live"), "liveness state is reported: {body}");
 }
 
-#[tokio::test]
-async fn ready_tracks_initialization_and_names_checks() {
-    let router = admin_router(Arc::new(RuntimeState::new()), String::new);
+/// The status and the body of the readiness route.
+async fn ready(router: &axum::Router) -> (StatusCode, String) {
     let request = Request::builder()
         .uri("/health/ready")
         .body(Body::empty())
-        .expect("request");
-    let mut before = router.oneshot(request).await.expect("infallible");
+        .expect("a valid request");
+    let mut response = router
+        .clone()
+        .oneshot(request)
+        .await
+        .expect("the router is infallible");
+    let body = body_string(&mut response).await;
+    (response.status(), body)
+}
+
+#[tokio::test]
+async fn readiness_needs_a_started_process_whose_tasks_all_work() {
+    let tasks = Readiness::new();
+    let bus = tasks.component("bus");
+    let state = Arc::new(RuntimeState::new(tasks));
+    let router = admin_router(Arc::clone(&state), String::new);
+
+    bus.ready();
+    let (status, body) = ready(&router).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "still starting");
     assert_eq!(
-        before.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "not initialized yet"
-    );
-    let before_body = body_string(&mut before).await;
-    assert!(
-        before_body.contains("database"),
-        "unmet checks are named: {before_body}"
+        body,
+        r#"{"state":"not_ready","checks":[{"name":"lifecycle","ready":false,"reason":"starting"},{"name":"bus","ready":true}]}"#
     );
 
-    let state = Arc::new(RuntimeState::new());
-    state.mark_database_ready();
-    let router = admin_router(state.clone(), String::new);
-    let request = Request::builder()
-        .uri("/health/ready")
-        .body(Body::empty())
-        .expect("request");
-    let mut after = router.oneshot(request).await.expect("infallible");
-    assert_eq!(after.status(), StatusCode::OK, "initialized now");
-    let after_body = body_string(&mut after).await;
-    assert!(
-        after_body.contains("ready"),
-        "readiness is reported: {after_body}"
+    state.mark_started();
+    let (status, body) = ready(&router).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        r#"{"state":"ready","checks":[{"name":"lifecycle","ready":true},{"name":"bus","ready":true}]}"#
     );
+
+    bus.down("disconnected");
+    let (status, body) = ready(&router).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(
+        body.contains(r#"{"name":"bus","ready":false,"reason":"disconnected"}"#),
+        "{body}"
+    );
+    bus.ready();
+    assert_eq!(ready(&router).await.0, StatusCode::OK, "a task can recover");
+}
+
+#[tokio::test]
+async fn a_draining_process_is_never_ready() {
+    let tasks = Readiness::new();
+    let bus = tasks.component("bus");
+    let state = Arc::new(RuntimeState::new(tasks));
+    let router = admin_router(Arc::clone(&state), String::new);
+    state.mark_started();
+    state.begin_drain();
+    bus.ready();
+
+    let (status, body) = ready(&router).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains(r#""reason":"draining""#), "{body}");
 }
 
 #[tokio::test]
 async fn metrics_serves_prometheus_exposition() {
-    let router = admin_router(Arc::new(RuntimeState::new()), || {
+    let router = admin_router(Arc::new(RuntimeState::new(Readiness::new())), || {
         "ratatoskr_x_bootstrap_total 1".to_owned()
     });
     let request = Request::builder()
@@ -124,7 +154,9 @@ async fn version_identifies_service_build() {
 async fn state_endpoints_disable_caching() {
     for path in ["/health/live", "/health/ready", "/metrics", "/version"] {
         let mut response = if path == "/metrics" {
-            let router = admin_router(Arc::new(RuntimeState::new()), || String::from("# HELP x"));
+            let router = admin_router(Arc::new(RuntimeState::new(Readiness::new())), || {
+                String::from("# HELP x")
+            });
             let request = Request::builder()
                 .uri(path)
                 .body(Body::empty())
@@ -141,66 +173,4 @@ async fn state_endpoints_disable_caching() {
         assert_eq!(cache_control, "no-store", "{path} must not be cached");
         body_string(&mut response).await;
     }
-}
-
-#[tokio::test]
-async fn a_stopped_bus_task_makes_readiness_fail_and_names_the_bus() {
-    let state = Arc::new(RuntimeState::new());
-    state.mark_database_ready();
-    state.set_bus_ready(true);
-    let router = admin_router(state.clone(), String::new);
-    let request = || {
-        Request::builder()
-            .uri("/health/ready")
-            .body(Body::empty())
-            .expect("request")
-    };
-    let mut up = router.clone().oneshot(request()).await.expect("infallible");
-    assert_eq!(up.status(), StatusCode::OK, "database and bus are up");
-    assert!(
-        body_string(&mut up).await.contains("\"bus\""),
-        "the bus check is named once it is registered"
-    );
-
-    state.set_bus_ready(false);
-    let mut down = router.oneshot(request()).await.expect("infallible");
-    assert_eq!(
-        down.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "a stopped bus task is not ready"
-    );
-    let body = body_string(&mut down).await;
-    assert!(
-        body.contains("not_ready") && body.contains("\"bus\""),
-        "{body}"
-    );
-}
-
-#[tokio::test]
-async fn a_healthy_relay_pass_does_not_bring_back_readiness_after_a_bus_task_stopped() {
-    let state = Arc::new(RuntimeState::new());
-    state.mark_database_ready();
-    state.set_bus_ready(true);
-    let router = admin_router(state.clone(), String::new);
-    let request = || {
-        Request::builder()
-            .uri("/health/ready")
-            .body(Body::empty())
-            .expect("request")
-    };
-
-    state.mark_bus_stopped();
-    // The outbox relay keeps reporting its own verdict every pass until the drain stops it.
-    state.set_bus_ready(true);
-    let mut after = router.oneshot(request()).await.expect("infallible");
-    assert_eq!(
-        after.status(),
-        StatusCode::SERVICE_UNAVAILABLE,
-        "a stopped bus task keeps the service out of readiness"
-    );
-    let body = body_string(&mut after).await;
-    assert!(
-        body.contains("not_ready") && body.contains("\"bus\""),
-        "{body}"
-    );
 }

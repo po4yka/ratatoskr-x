@@ -104,13 +104,14 @@ pub(crate) enum SourceFact {
 }
 
 /// Queues the complete `social.source.captured|updated.v1` envelope for one revision on the
-/// caller's transaction. Both source paths end here.
+/// caller's transaction. Both source paths end here. `occurred_at` is when this service wrote the
+/// revision, by its own clock. The time of the capture is a member of the snapshot.
 pub(crate) async fn queue_source_event(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: Uuid,
     fact: SourceFact,
     snapshot: SocialSourceSnapshot,
-    captured_at: DateTime<Utc>,
+    occurred_at: DateTime<Utc>,
 ) -> Result<(), SnapshotError> {
     let source_id = snapshot.social_source_id.0;
     let aggregate = entity("social_source", source_id)?;
@@ -119,12 +120,13 @@ pub(crate) async fn queue_source_event(
         aggregate,
         causation: None,
         owner,
-        occurred_at: captured_at,
+        occurred_at,
     };
     match fact {
         SourceFact::Captured => {
             let payload = SocialSourceCaptured {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             };
             queue_event(transaction, facts, &payload).await?;
@@ -132,6 +134,7 @@ pub(crate) async fn queue_source_event(
         SourceFact::Updated => {
             let payload = SocialSourceUpdated {
                 source: snapshot,
+                operation_id: None,
                 extensions: Extensions::default(),
             };
             queue_event(transaction, facts, &payload).await?;
