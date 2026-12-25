@@ -13,7 +13,9 @@ use x_normalize::dto::Envelope;
 use x_normalize::normalize::normalize;
 
 /// The request parameters of the lookup (CONTRACTS.md S10 CD5), one list per query member.
-const EXPANSIONS: &str = "author_id,attachments.media_keys,referenced_tweets.id";
+/// Only the author is expanded: X bills each expanded object, and the source keeps no media and no
+/// referred post.
+const EXPANSIONS: &str = "author_id";
 pub(crate) const TWEET_FIELDS: &str = "created_at,text,entities,note_tweet,lang,conversation_id,public_metrics,referenced_tweets,attachments";
 pub(crate) const USER_FIELDS: &str = "username,name";
 pub(crate) const MEDIA_FIELDS: &str =
@@ -62,9 +64,50 @@ pub enum PublicPostFailure {
     /// The post is protected, unavailable or unreadable with an app-only credential.
     #[error("the post cannot be retrieved publicly")]
     Inaccessible,
+    /// The credits or the spending limit of the X account are used (402).
+    #[error("the X account has no credits for the read")]
+    CreditsExhausted,
     /// The provider could not be reached, throttled the request, or rejected the credential.
     #[error("the provider could not resolve the post now")]
     Transient,
+}
+
+/// What an answer held, which is what X bills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ReturnedResources {
+    /// Posts of the answer.
+    pub posts: i64,
+    /// Users of the answer.
+    pub users: i64,
+}
+
+/// The outcome of one lookup and what it costs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicAnswer {
+    /// The post, or why there is none.
+    pub outcome: Result<PublicPost, PublicPostFailure>,
+    /// What X returned. [`None`] when the answer was lost or unreadable, so X may have billed it.
+    pub returned: Option<ReturnedResources>,
+}
+
+impl PublicAnswer {
+    /// X returned no data, which it does not bill.
+    #[must_use]
+    pub const fn free(failure: PublicPostFailure) -> Self {
+        Self {
+            outcome: Err(failure),
+            returned: Some(ReturnedResources { posts: 0, users: 0 }),
+        }
+    }
+
+    /// Nobody knows what X returned.
+    #[must_use]
+    pub const fn lost(failure: PublicPostFailure) -> Self {
+        Self {
+            outcome: Err(failure),
+            returned: None,
+        }
+    }
 }
 
 /// A source of publicly resolvable posts.
@@ -73,7 +116,7 @@ pub trait PublicPostResolver: Send + Sync {
     fn resolve<'a>(
         &'a self,
         provider_post_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<PublicPost, PublicPostFailure>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = PublicAnswer> + Send + 'a>>;
 }
 
 /// Why the resolver could not be built.
@@ -173,36 +216,47 @@ impl AppBearerResolver {
         })
     }
 
-    async fn lookup(&self, provider_post_id: &str) -> Result<PublicPost, PublicPostFailure> {
-        let url = reqwest::Url::parse_with_params(
+    async fn lookup(&self, provider_post_id: &str) -> PublicAnswer {
+        let Ok(url) = reqwest::Url::parse_with_params(
             &self.endpoint,
             [
                 ("ids", provider_post_id),
                 ("expansions", EXPANSIONS),
                 ("tweet.fields", TWEET_FIELDS),
                 ("user.fields", USER_FIELDS),
-                ("media.fields", MEDIA_FIELDS),
             ],
-        )
-        .map_err(|_| PublicPostFailure::Transient)?;
-        let mut response = self
+        ) else {
+            return PublicAnswer::free(PublicPostFailure::Transient);
+        };
+        let sent = self
             .http
             .get(url)
             .bearer_auth(&self.bearer_token)
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
-            .await
-            .map_err(|error| {
+            .await;
+        let mut response = match sent {
+            Ok(response) => response,
+            Err(error) => {
                 // Content-free: the class only. The error text can carry the request URL.
                 tracing::warn!(
                     class = transport_class(&error),
                     "the public post request failed before a response"
                 );
-                PublicPostFailure::Transient
-            })?;
-        classify_status(response.status())?;
-        let body = read_capped(&mut response).await?;
-        parse_post(&body)
+                return if error.is_connect() {
+                    PublicAnswer::free(PublicPostFailure::Transient)
+                } else {
+                    PublicAnswer::lost(PublicPostFailure::Transient)
+                };
+            }
+        };
+        if let Err(failure) = classify_status(response.status()) {
+            return PublicAnswer::free(failure);
+        }
+        match read_capped(&mut response).await {
+            Ok(body) => parse_post(&body),
+            Err(failure) => PublicAnswer::lost(failure),
+        }
     }
 }
 
@@ -210,7 +264,7 @@ impl PublicPostResolver for AppBearerResolver {
     fn resolve<'a>(
         &'a self,
         provider_post_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<PublicPost, PublicPostFailure>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = PublicAnswer> + Send + 'a>> {
         Box::pin(self.lookup(provider_post_id))
     }
 }
@@ -236,7 +290,7 @@ fn classify_status(status: reqwest::StatusCode) -> Result<(), PublicPostFailure>
             status = status.as_u16(),
             "the X API refused public capture requests for the current plan"
         );
-        return Err(PublicPostFailure::Transient);
+        return Err(PublicPostFailure::CreditsExhausted);
     }
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || status == reqwest::StatusCode::REQUEST_TIMEOUT
@@ -283,17 +337,29 @@ async fn read_capped(response: &mut reqwest::Response) -> Result<Vec<u8>, Public
     Ok(body)
 }
 
-/// Turns a 200 body into the post, or into the typed reason it is not one.
-fn parse_post(body: &[u8]) -> Result<PublicPost, PublicPostFailure> {
-    let envelope: Envelope =
-        serde_json::from_slice(body).map_err(|_| PublicPostFailure::Inaccessible)?;
+/// Turns a 200 body into the post, or into the typed reason it is not one, with what it held.
+fn parse_post(body: &[u8]) -> PublicAnswer {
+    let Ok(envelope) = serde_json::from_slice::<Envelope>(body) else {
+        return PublicAnswer::lost(PublicPostFailure::Inaccessible);
+    };
+    let count = |items: usize| i64::try_from(items).unwrap_or(i64::MAX);
+    PublicAnswer {
+        outcome: post_of(&envelope),
+        returned: Some(ReturnedResources {
+            posts: count(envelope.posts().len()),
+            users: count(envelope.included_users().len()),
+        }),
+    }
+}
+
+fn post_of(envelope: &Envelope) -> Result<PublicPost, PublicPostFailure> {
     if envelope.posts().is_empty() {
-        return Err(classify_problems(&envelope));
+        return Err(classify_problems(envelope));
     }
     envelope
         .validate()
         .map_err(|_| PublicPostFailure::Inaccessible)?;
-    let batch = normalize(&envelope).map_err(|_| PublicPostFailure::Inaccessible)?;
+    let batch = normalize(envelope).map_err(|_| PublicPostFailure::Inaccessible)?;
     let post = batch
         .posts()
         .first()

@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use ratatoskr_operation_contracts::OperationStatus;
 use x_persistence::test_support::TestDatabase;
-use x_sync::{
-    CapturePolicy, PublicCaptureWorker, PublicPost, PublicPostFailure, PublicPostResolver,
-};
+use x_sync::{PublicAnswer, PublicPostFailure, PublicPostResolver};
 
 use crate::support::*;
 
@@ -68,12 +66,12 @@ async fn transient_failures_back_off_30s_2min_8min_30min_and_then_succeed() {
         .run_due_once()
         .await
         .expect("the final pass completes");
-    assert_eq!(summary.preserved, 1);
+    assert_eq!(summary.handed_over, 1);
     let reported = reports(&test).await;
     assert_eq!(reported.len(), 1);
     assert_eq!(
         reported.first().expect("the element exists").1.status,
-        OperationStatus::Succeeded
+        OperationStatus::Running
     );
     assert_eq!(resolver.calls(), 5);
     test.cleanup().await.expect("cleanup drops the database");
@@ -132,11 +130,11 @@ impl PublicPostResolver for BlockingResolver {
     fn resolve<'a>(
         &'a self,
         _provider_post_id: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<PublicPost, PublicPostFailure>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = PublicAnswer> + Send + 'a>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
             self.release.notified().await;
-            Ok(post("Raced."))
+            answer(Ok(post("Raced.")))
         })
     }
 }
@@ -150,14 +148,7 @@ async fn two_workers_racing_on_one_capture_resolve_and_report_it_once() {
         release: tokio::sync::Notify::new(),
     });
     let clock = TestClock::at(START);
-    let build = || {
-        PublicCaptureWorker::new(
-            test.database.clone(),
-            Arc::<BlockingResolver>::clone(&resolver),
-            Arc::<TestClock>::clone(&clock),
-            CapturePolicy::new(5, 8),
-        )
-    };
+    let build = || worker(&test, &resolver, &clock);
     let first = build();
     let holder = tokio::spawn(async move { first.run_due_once().await });
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -182,7 +173,7 @@ async fn two_workers_racing_on_one_capture_resolve_and_report_it_once() {
         .await
         .expect("the first worker does not panic")
         .expect("the first worker completes");
-    assert_eq!(first.preserved, 1);
+    assert_eq!(first.handed_over, 1);
     assert_eq!(resolver.calls.load(Ordering::SeqCst), 1);
     assert_eq!(reports(&test).await.len(), 1);
     assert_eq!(envelopes(&test, "social.source.captured.v1").await.len(), 1);
@@ -237,7 +228,7 @@ async fn a_failed_report_rolls_back_the_source_and_the_event_and_the_work_resume
         .run_due_once()
         .await
         .expect("the work resumes after the lease");
-    assert_eq!(summary.preserved, 1);
+    assert_eq!(summary.handed_over, 1);
     assert_eq!(reports(&test).await.len(), 1);
     assert_eq!(resolver.calls(), 2);
     test.cleanup().await.expect("cleanup drops the database");

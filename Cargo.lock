@@ -2445,6 +2445,7 @@ dependencies = [
  "ratatoskr-service-runtime",
  "ratatoskr-social-contracts",
  "ratatoskr-x-persistence",
+ "ratatoskr-x-sync",
  "serde_json",
  "sqlx",
  "thiserror",

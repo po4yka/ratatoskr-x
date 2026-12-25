@@ -1,5 +1,5 @@
 //! The compiled binary starts against a real database and broker, serves the process-state
-//! endpoints, takes SIGTERM and stops cleanly, refuses to start without the public-capture
+//! endpoints, takes SIGTERM and stops cleanly, preserves a link without the public-capture
 //! credential, serves while the broker is down, and leaves readiness without stopping while a bus
 //! task or the outbox relay does not work.
 
@@ -250,10 +250,18 @@ fn spawn_service(database: &TestDatabase, broker: &Broker, port: u16, with_token
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     if with_token {
-        command.env(
-            "RATATOSKR__PUBLIC_CAPTURE__BEARER_TOKEN_PATH",
-            &broker.token_path,
-        );
+        command
+            .env(
+                "RATATOSKR__PUBLIC_CAPTURE__BEARER_TOKEN_PATH",
+                &broker.token_path,
+            )
+            .env("RATATOSKR__PUBLIC_CAPTURE__POST_PRICE_MICROUSD", "5000")
+            .env("RATATOSKR__PUBLIC_CAPTURE__USER_PRICE_MICROUSD", "10000")
+            .env("RATATOSKR__LIVE_BOOKMARKS__DAILY_POST_LIMIT", "10")
+            .env(
+                "RATATOSKR__LIVE_BOOKMARKS__DAILY_COST_LIMIT_MICROUSD",
+                "150000",
+            );
     }
     command.spawn().expect("the binary launches")
 }
@@ -357,6 +365,45 @@ async fn service_serves_health_endpoints_until_sigterm() {
     broker.cleanup();
 }
 
+/// Seeds a captured link that waits for the worker.
+async fn seed_link(database: &TestDatabase) -> uuid::Uuid {
+    let capture = uuid::Uuid::now_v7();
+    sqlx::query(
+        "insert into x_archive.explicit_captures \
+         (capture_id, command_id, operation_id, owner, provider_post_id, original_permalink, \
+          captured_at, issued_at, acquisition, saved_authority) \
+         values ($1, $1::text, $1, $1, '1', 'https://x.com/i/status/1', now(), now(), \
+                 'sent_link', 'explicit_user_capture')",
+    )
+    .bind(capture)
+    .execute(database.database.pool())
+    .await
+    .expect("the capture seeds");
+    capture
+}
+
+/// Waits until the worker has brought the capture to `condition`.
+async fn wait_for_capture(database: &TestDatabase, capture: uuid::Uuid, condition: &'static str) {
+    let started = Instant::now();
+    loop {
+        let reached: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "select {condition} from x_archive.explicit_captures where capture_id = $1"
+        )))
+        .bind(capture)
+        .fetch_one(database.database.pool())
+        .await
+        .expect("the capture is readable");
+        if reached {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "the worker never reached: {condition}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// The command stream is shared, so any service instance here can receive a capture that another
 /// suite left behind. A due capture of its own makes the worker call the provider in every run.
 #[tokio::test]
@@ -368,37 +415,9 @@ async fn the_capture_worker_never_calls_the_real_provider() {
     let port = free_port();
     let mut child = spawn_service(&database, &broker, port, true);
     assert!(wait_for_port(port), "the service starts listening");
-    let capture = uuid::Uuid::now_v7();
-    sqlx::query(
-        "insert into x_archive.explicit_captures \
-         (capture_id, command_id, operation_id, owner, provider_post_id, original_permalink, \
-          captured_at, acquisition, saved_authority) \
-         values ($1, $1::text, $1, $1, '1', 'https://x.com/i/status/1', now(), \
-                 'browser_extension', 'explicit_user_capture')",
-    )
-    .bind(capture)
-    .execute(database.database.pool())
-    .await
-    .expect("the capture seeds");
+    let capture = seed_link(&database).await;
 
-    let started = Instant::now();
-    loop {
-        let attempts: i32 = sqlx::query_scalar(
-            "select attempts from x_archive.explicit_captures where capture_id = $1",
-        )
-        .bind(capture)
-        .fetch_one(database.database.pool())
-        .await
-        .expect("the capture is readable");
-        if attempts > 0 {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(30),
-            "the worker never tried the capture"
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    wait_for_capture(&database, capture, "attempts > 0").await;
 
     let _ = child.kill();
     let _ = child.wait();
@@ -414,34 +433,33 @@ async fn the_capture_worker_never_calls_the_real_provider() {
     );
 }
 
+/// The owner sets up the paid key later. Until then a link is saved without a text.
 #[tokio::test]
-async fn a_bus_without_the_public_capture_credential_exits_with_a_configuration_error() {
+async fn without_the_public_capture_credential_the_service_runs_and_preserves_a_link() {
     let database = TestDatabase::create().await.expect("a disposable database");
-    let broker = broker("refusal");
+    let broker = broker("no_token");
     provision(connect_anonymous(&broker.nats_url).await, &broker.consumer).await;
     broker.files();
     let port = free_port();
-    let mut child = spawn_service(&database, &broker, port, false);
+    let child = spawn_service(&database, &broker, port, false);
+    assert!(wait_for_port(port), "the service starts listening");
+    let capture = seed_link(&database).await;
 
-    let status = wait_for_exit(&mut child, Duration::from_secs(20));
-    let mut stderr = String::new();
-    if let Some(mut pipe) = child.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr);
-    }
-    let listening = TcpStream::connect((HOST, port)).is_ok();
+    wait_for_capture(
+        &database,
+        capture,
+        "status = 'resolved' and exists (select from x_archive.explicit_sources \
+          where text is null)",
+    )
+    .await;
+    wait_for_readiness(port, 200);
 
+    terminate(child);
     database
         .cleanup()
         .await
         .expect("cleanup drops the database");
     broker.cleanup();
-    let status = status.expect("the service refuses to start instead of running");
-    assert_eq!(status.code(), Some(78), "EX_CONFIG:\n{stderr}");
-    assert!(
-        stderr.contains("public_capture.bearer_token_path"),
-        "the refusal names the missing setting:\n{stderr}"
-    );
-    assert!(!listening, "readiness was never offered");
 }
 
 #[tokio::test]

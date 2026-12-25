@@ -6,7 +6,7 @@
 //! on the caller's transaction.
 
 use chrono::{DateTime, Utc};
-use ratatoskr_identifiers::Extensions;
+use ratatoskr_identifiers::{EntityRef, Extensions, OperationId};
 use ratatoskr_social_contracts::{SocialSourceCaptured, SocialSourceSnapshot, SocialSourceUpdated};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -16,19 +16,14 @@ use crate::SnapshotError;
 use crate::envelopes::{EnvelopeFacts, entity, queue_event, wire_timestamp};
 
 #[derive(Clone, Copy)]
-pub(crate) struct SourceProvenance {
-    acquisition: &'static str,
-    saved_authority: &'static str,
+pub(crate) struct SourceProvenance<'a> {
+    pub(crate) acquisition: &'a str,
+    pub(crate) saved_authority: &'static str,
 }
 
-const BOOKMARK_PROVENANCE: SourceProvenance = SourceProvenance {
+const BOOKMARK_PROVENANCE: SourceProvenance<'static> = SourceProvenance {
     acquisition: "official_api",
     saved_authority: "authoritative_platform_state",
-};
-
-pub(crate) const EXPLICIT_PROVENANCE: SourceProvenance = SourceProvenance {
-    acquisition: "browser_extension",
-    saved_authority: "explicit_user_capture",
 };
 
 /// The plain facts a source revision is built from, whichever table they were read from.
@@ -39,15 +34,17 @@ pub(crate) struct SourceFacts<'a> {
     pub(crate) long_text: Option<&'a str>,
     pub(crate) published_at: Option<DateTime<Utc>>,
     pub(crate) availability: &'a str,
-    pub(crate) author_provider_id: &'a str,
+    /// The browser shows no provider id, and the contract has no author without one.
+    pub(crate) author_provider_id: Option<&'a str>,
     pub(crate) author_username: Option<&'a str>,
     pub(crate) author_display_name: Option<&'a str>,
     pub(crate) expanded_urls: &'a [String],
+    pub(crate) permalink: Option<&'a str>,
 }
 
 impl SourceFacts<'_> {
     /// The semantic content digest: unchanged observations produce the same digest.
-    pub(crate) fn digest(&self, provenance: SourceProvenance) -> Result<Value, SnapshotError> {
+    fn digest(&self, provenance: SourceProvenance<'_>) -> Result<Value, SnapshotError> {
         let semantic = json!({
             "provider_id": self.provider_id,
             "text": self.long_text.unwrap_or(self.text),
@@ -70,19 +67,23 @@ impl SourceFacts<'_> {
         owner: Uuid,
         digest: &Value,
         captured_at: DateTime<Utc>,
-        provenance: SourceProvenance,
+        provenance: SourceProvenance<'_>,
     ) -> Result<SocialSourceSnapshot, SnapshotError> {
+        let author = self.author_provider_id.map(|id| {
+            json!({
+                "platform": "x",
+                "external_author_id": id,
+                "handle": self.author_username,
+                "display_name": self.author_display_name,
+            })
+        });
         serde_json::from_value(json!({
             "social_source_id": source_id,
             "platform": "x",
             "external_post_id": self.provider_id,
+            "permalink": self.permalink,
             "owner": format!("user:{owner}"),
-            "author": {
-                "platform": "x",
-                "external_author_id": self.author_provider_id,
-                "handle": self.author_username,
-                "display_name": self.author_display_name,
-            },
+            "author": author,
             "published_at": self.published_at.map(wire_timestamp),
             "captured_at": wire_timestamp(captured_at),
             "text": self.long_text.unwrap_or(self.text),
@@ -105,20 +106,24 @@ pub(crate) enum SourceFact {
 
 /// Queues the complete `social.source.captured|updated.v1` envelope for one revision on the
 /// caller's transaction. Both source paths end here. `occurred_at` is when this service wrote the
-/// revision, by its own clock. The time of the capture is a member of the snapshot.
+/// revision, by its own clock. The time of the capture is a member of the snapshot. `waiting` is
+/// the operation that Knowledge ends once it has analysed the source, with the command that began
+/// it.
 pub(crate) async fn queue_source_event(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     owner: Uuid,
     fact: SourceFact,
     snapshot: SocialSourceSnapshot,
     occurred_at: DateTime<Utc>,
+    waiting: Option<(OperationId, EntityRef)>,
 ) -> Result<(), SnapshotError> {
     let source_id = snapshot.social_source_id.0;
     let aggregate = entity("social_source", source_id)?;
+    let (operation_id, causation) = waiting.unzip();
     let facts = EnvelopeFacts {
         correlation: aggregate.clone(),
         aggregate,
-        causation: None,
+        causation,
         owner,
         occurred_at,
     };
@@ -126,7 +131,7 @@ pub(crate) async fn queue_source_event(
         SourceFact::Captured => {
             let payload = SocialSourceCaptured {
                 source: snapshot,
-                operation_id: None,
+                operation_id,
                 extensions: Extensions::default(),
             };
             queue_event(transaction, facts, &payload).await?;
@@ -134,7 +139,7 @@ pub(crate) async fn queue_source_event(
         SourceFact::Updated => {
             let payload = SocialSourceUpdated {
                 source: snapshot,
-                operation_id: None,
+                operation_id,
                 extensions: Extensions::default(),
             };
             queue_event(transaction, facts, &payload).await?;
@@ -184,10 +189,11 @@ impl LoadedSource {
             long_text: self.long_text.as_deref(),
             published_at: self.published_at,
             availability: &self.availability,
-            author_provider_id: &self.author_provider_id,
+            author_provider_id: Some(&self.author_provider_id),
             author_username: self.author_username.as_deref(),
             author_display_name: self.author_display_name.as_deref(),
             expanded_urls: &self.expanded_urls,
+            permalink: None,
         }
     }
 
@@ -351,7 +357,7 @@ async fn publish_source(
     .execute(&mut **transaction)
     .await
     .map_err(SnapshotError::Query)?;
-    queue_source_event(transaction, loaded.owner, fact, snapshot, captured_at).await?;
+    queue_source_event(transaction, loaded.owner, fact, snapshot, captured_at, None).await?;
     crate::articles::capture_expanded_links_in_transaction(
         transaction,
         account_id,

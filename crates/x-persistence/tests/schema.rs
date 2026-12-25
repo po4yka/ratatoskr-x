@@ -28,6 +28,7 @@ const OWNED_TABLES: &[&str] = &[
     "compliance_revalidation_ledger",
     "credentials",
     "explicit_captures",
+    "explicit_source_removals",
     "explicit_sources",
     "folder_capability_limits",
     "folder_membership_observations",

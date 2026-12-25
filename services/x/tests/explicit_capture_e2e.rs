@@ -1,6 +1,6 @@
 //! One X permalink end to end (XR-021 CONTRACTS.md S10): a Platform-shaped command is consumed,
 //! resolved through the app-only API, and the relay leaves the broker holding the queued report,
-//! the owner-scoped social fact and the terminal report, in that order, or the honest
+//! the owner-scoped social fact and the hand-over to Knowledge, in that order, or the honest
 //! `unavailable` report and no social fact at all.
 
 #![allow(
@@ -19,9 +19,10 @@ use support::{Bus, EVENTS_STREAM, wait_for};
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use x_budget::gate::SystemClock;
+use x_budget::spend::{ResourcePrices, Spend, SpendGate};
 use x_persistence::removal_acknowledgement::ResendPolicy;
 use x_sync::test_support::TlsFake;
-use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker};
+use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker, PublicReader};
 
 mod support;
 
@@ -111,9 +112,20 @@ async fn run_scenario(
 
     let resolver = AppBearerResolver::new(api_base_url, "end-to-end-token", extra_ca_pem)
         .expect("the resolver");
+    let limit = Spend {
+        posts: 10,
+        cost_microusd: 150_000,
+    };
+    let prices = ResourcePrices {
+        post_microusd: 5_000,
+        user_microusd: 10_000,
+        media_microusd: None,
+    };
+    let spend = SpendGate::new(bus.database().clone(), limit, Arc::new(SystemClock));
+    let reader = PublicReader::new(Arc::new(resolver), spend, prices).expect("the reader");
     let summary = PublicCaptureWorker::new(
         bus.database().clone(),
-        Arc::new(resolver),
+        Some(reader),
         Arc::new(SystemClock),
         CapturePolicy::new(5, 8),
     )
@@ -185,7 +197,8 @@ fn field(snapshot: &serde_json::Value, name: &str) -> serde_json::Value {
         .expect("the snapshot field exists")
 }
 
-/// The queued report, the social fact and the terminal `succeeded` report, in that order.
+/// The queued report, the social fact with the operation and the `running` report that leaves the
+/// end of the operation to Knowledge, in that order.
 fn assert_captured_and_reported(held: &[(uuid::Uuid, String, EventEnvelope)], owner: uuid::Uuid) {
     let types: Vec<&str> = held.iter().map(|(_, kind, _)| kind.as_str()).collect();
     assert_eq!(
@@ -195,7 +208,7 @@ fn assert_captured_and_reported(held: &[(uuid::Uuid, String, EventEnvelope)], ow
             "social.source.captured.v1",
             "platform.operation.reported.v1",
         ],
-        "queued report, the social fact, the terminal report"
+        "queued report, the social fact, the hand-over"
     );
     for (id, _, envelope) in held {
         assert_eq!(envelope.event_id.0, *id, "the row id is the event id");
@@ -213,16 +226,17 @@ fn assert_captured_and_reported(held: &[(uuid::Uuid, String, EventEnvelope)], ow
         .2
         .payload_as()
         .expect("a captured fact");
+    assert_eq!(captured.operation_id, Some(queued.operation_id));
     let snapshot = serde_json::to_value(captured.source).expect("the snapshot serializes");
     let snapshot_field = |name: &str| field(&snapshot, name);
     assert_eq!(snapshot_field("owner"), format!("user:{owner}"));
     assert_eq!(snapshot_field("external_post_id"), POST);
     assert_eq!(snapshot_field("text"), "One public post, end to end.");
-    let succeeded = report(&held.get(2).expect("the element exists").2);
-    assert_eq!(succeeded.status, OperationStatus::Succeeded);
-    assert_eq!(queued.operation_id, succeeded.operation_id);
+    let handed_over = report(&held.get(2).expect("the element exists").2);
+    assert_eq!(handed_over.status, OperationStatus::Running);
+    assert_eq!(queued.operation_id, handed_over.operation_id);
     assert_eq!(
-        succeeded
+        handed_over
             .results
             .first()
             .expect("the element exists")
@@ -232,12 +246,12 @@ fn assert_captured_and_reported(held: &[(uuid::Uuid, String, EventEnvelope)], ow
             "social_source:{}",
             snapshot_field("social_source_id").as_str().expect("an id")
         ),
-        "the terminal report points at the fact's source"
+        "the report points at the fact's source"
     );
 }
 
 #[tokio::test]
-async fn a_public_post_is_queued_preserved_and_reported_through_the_broker() {
+async fn a_public_post_is_queued_published_and_handed_over_through_the_broker() {
     let api = x_api(ResponseTemplate::new(200).set_body_json(public_post())).await;
     let owner = uuid::Uuid::now_v7();
 

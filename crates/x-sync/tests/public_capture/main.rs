@@ -7,6 +7,7 @@
     reason = "assertions in a test binary"
 )]
 
+mod limits;
 mod outcomes;
 mod removal;
 mod retry;
@@ -14,12 +15,17 @@ mod support;
 
 /// The explicit lane must never read a table that another tenant's sync writes.
 #[test]
-fn the_worker_module_never_reads_account_keyed_tables() {
-    let source = include_str!("../../src/public_capture.rs");
-    for table in ["posts", "users", "accounts", "bookmarks", "social_sources"] {
-        assert!(
-            !source.contains(&format!("x_archive.{table}")),
-            "the public capture worker must not read x_archive.{table}"
-        );
+fn the_explicit_lane_never_reads_account_keyed_tables() {
+    for source in [
+        include_str!("../../src/public_capture.rs"),
+        include_str!("../../src/explicit_intake.rs"),
+        include_str!("../../src/explicit_sources.rs"),
+    ] {
+        for table in ["posts", "users", "accounts", "bookmarks", "social_sources"] {
+            assert!(
+                !source.contains(&format!("x_archive.{table}")),
+                "the explicit lane must not read x_archive.{table}"
+            );
+        }
     }
 }

@@ -47,7 +47,10 @@ account runs at a time; a second one ends at once.
   case, and the request is not repeated.
 - The source refuses to exist without a price for a post and for a user, or when a day cannot admit one page.
 - The count is an estimate from configured prices. X removes repeated reads within a UTC day from the bill, and the
-  count does not. The bearer reads of the [explicit capture](explicit-capture.md) lane are not in this count.
+  count does not.
+- The reads of captured links ([explicit-capture](explicit-capture.md#paid-read)) use the same count and the same two
+  limits, with their own prices. Whoever comes first uses the day: a long pass over the bookmarks can leave no room for
+  a link, and the link is then preserved without a text.
 
 ## Results
 
@@ -99,8 +102,8 @@ Keys after `RATATOSKR__LIVE_BOOKMARKS__`; money is in millionths of a US dollar:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `DAILY_POST_LIMIT` | none, required | posts for each UTC day |
-| `DAILY_COST_LIMIT_MICROUSD` | none, required | money for each UTC day |
+| `DAILY_POST_LIMIT` | none, required | posts for each UTC day, for bookmarks and captured links together |
+| `DAILY_COST_LIMIT_MICROUSD` | none, required | money for each UTC day, for both together |
 | `POST_PRICE_MICROUSD` | none, required | one returned post |
 | `USER_PRICE_MICROUSD` | none, required | one returned author |
 | `MEDIA_PRICE_MICROUSD` | none | one returned media object; without it, posts are stored without media |

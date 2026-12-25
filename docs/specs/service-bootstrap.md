@@ -10,8 +10,8 @@ to the shared database and broker, and stops.
   key and shows no secret value.
 - Every key has a default or is optional, so an empty environment loads. One rejection reports all
   violations together. A value that is wrong for a secret key is never printed.
-- With an empty environment the service still does not start: it needs the public-capture bearer token
-  file, see [explicit-capture](explicit-capture.md).
+- No key of X is needed to start. Without the public-capture bearer token the service asks X nothing, see
+  [explicit-capture](explicit-capture.md).
 
 | Key after `RATATOSKR__` | Default and rule |
 |---|---|
@@ -27,8 +27,8 @@ to the shared database and broker, and stops.
 
 ## Exit codes
 
-- 78: the configuration was rejected, or the public-capture bearer token file is absent, empty or
-  unreadable, or the extra CA file is unreadable. No network listener was bound, no HTTP endpoint was
+- 78: the configuration was rejected, or a configured public-capture bearer token file is absent, empty or
+  unreadable, or it comes without a price or a daily limit that admits one read, or the extra CA file is unreadable. No network listener was bound, no HTTP endpoint was
   served, and the reason is on standard error.
 - 1: any other start or runtime failure: telemetry, database, resolver or listener, or work that did not end
   within the shutdown window.
@@ -86,8 +86,9 @@ All four answers carry `Cache-Control: no-store`.
 ## Operator example
 
 `deploy/systemd/x.conf.example` ships with the repository, and the configuration loader accepts it. It sets
-the operator address `127.0.0.1:9087`, the database URL above, the bus URL, the NKey seed path, the
-bearer-token path, the API base URL `https://api.x.com`, 5 attempts, batch size 8 and a 2 second poll.
+the operator address `127.0.0.1:9087`, the database URL above, the bus URL, the NKey seed path, the API
+base URL `https://api.x.com`, 5 attempts, batch size 8 and a 2 second poll. The bearer-token path, the prices and the
+daily limits are in it as comments.
 
 Tests: `services/x/tests/bootstrap.rs`, `services/x/tests/smoke.rs`, `services/x/tests/bus_identity.rs`, `crates/x-core/tests/config.rs`,
 `crates/x-http/tests/admin.rs`, `crates/x-telemetry/tests/telemetry.rs`.

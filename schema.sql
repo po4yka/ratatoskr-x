@@ -662,9 +662,13 @@ CREATE TABLE IF NOT EXISTS x_archive.explicit_captures (
     operation_id       uuid NOT NULL,
     owner              uuid NOT NULL,
     provider_post_id   text CHECK (provider_post_id ~ '^[0-9]{1,19}$'),
+    author_handle      text,
     original_permalink text NOT NULL,
     captured_at        timestamptz NOT NULL,
-    acquisition        text NOT NULL CHECK (acquisition = 'browser_extension'),
+    -- When Platform issued the command. It orders the captures of one post, and `captured_at` does
+    -- not, because that can be the clock of a browser.
+    issued_at          timestamptz NOT NULL,
+    acquisition        text NOT NULL CHECK (acquisition IN ('browser_extension', 'sent_link')),
     saved_authority    text NOT NULL CHECK (saved_authority = 'explicit_user_capture'),
     status             text NOT NULL DEFAULT 'accepted'
         CHECK (status IN ('accepted', 'resolved', 'unavailable')),
@@ -680,25 +684,44 @@ CREATE INDEX IF NOT EXISTS explicit_captures_due_idx
     ON x_archive.explicit_captures (next_attempt_at)
     WHERE status = 'accepted';
 
--- What the app-only public call returned for one owner's capture of one post. It is deliberately
+-- What one owner captured of one post: the text that the paid app-only call returned for this
+-- owner, or the text that the browser of this owner showed, or only the link. It is deliberately
 -- NOT derived from x_archive.posts: that table is shared per provider id across accounts, and
--- an owner must only ever receive what the public call returned for them. The pair
+-- an owner must only ever receive what their own capture gave. The pair
 -- (owner, provider_post_id) is the identity, so two tenants capturing one public post get
 -- distinct `social_source_id`s and each only their own events.
+--
+-- `text_issued_at` is the time of the command that gave the text. Without a digest no fact about
+-- the source was published yet.
 CREATE TABLE IF NOT EXISTS x_archive.explicit_sources (
     social_source_id      uuid PRIMARY KEY,
     owner                 uuid NOT NULL,
     provider_post_id      text NOT NULL CHECK (provider_post_id ~ '^[0-9]{1,19}$'),
-    author_provider_id    text NOT NULL,
+    acquisition           text NOT NULL CHECK (acquisition IN ('browser_extension', 'sent_link')),
+    author_provider_id    text,
     author_username       text,
     author_display_name   text,
-    text                  text NOT NULL,
+    text                  text,
     long_text             text,
+    text_origin           text CHECK (text_origin IN ('official_api', 'browser_extension')),
+    text_issued_at        timestamptz,
     published_at          timestamptz,
     expanded_urls         jsonb NOT NULL DEFAULT '[]'::jsonb,
-    current_content_digest jsonb NOT NULL,
+    current_content_digest jsonb,
     captured_at           timestamptz NOT NULL,
     created_at            timestamptz NOT NULL DEFAULT now(),
     updated_at            timestamptz NOT NULL DEFAULT now(),
-    UNIQUE (owner, provider_post_id)
+    UNIQUE (owner, provider_post_id),
+    CHECK ((text IS NULL) = (text_origin IS NULL)),
+    CHECK ((text IS NULL) = (text_issued_at IS NULL)),
+    CHECK (text IS NOT NULL OR current_content_digest IS NULL)
+);
+
+-- When X said that a captured post is deleted. A capture command that Platform issued before that
+-- time and that arrives later is refused.
+CREATE TABLE IF NOT EXISTS x_archive.explicit_source_removals (
+    owner              uuid NOT NULL,
+    provider_post_id   text NOT NULL CHECK (provider_post_id ~ '^[0-9]{1,19}$'),
+    removed_at         timestamptz NOT NULL,
+    PRIMARY KEY (owner, provider_post_id)
 );

@@ -21,10 +21,14 @@ RATATOSKR__DATABASE__URL=postgres://ratatoskr_x:CHANGE-ME@127.0.0.1:5432/ratatos
 RATATOSKR__BUS__URL=nats://127.0.0.1:4222
 RATATOSKR__BUS__NKEY_SEED_PATH=/etc/ratatoskr/x.nkey
 
-# The explicit browser-capture lane resolves a post with an app-only bearer token from an X
-# developer app with read access, which the owner provisions. The service refuses to start (exit
-# 78) without it whenever the bus is configured. Put the token alone in the file.
-RATATOSKR__PUBLIC_CAPTURE__BEARER_TOKEN_PATH=/etc/ratatoskr/x-public-capture.token
+# A captured link without a text is read through the paid API with an app-only bearer token from an X
+# developer app with read access, which the owner provisions. Without the token the service runs,
+# asks X nothing and saves such a link without a text. Put the token alone in the file.
+# With the token, the two prices here and the two daily limits below are required (exit 78). A post
+# of somebody else costs more than an owned read, so these prices differ from those of the bookmarks.
+# RATATOSKR__PUBLIC_CAPTURE__BEARER_TOKEN_PATH=/etc/ratatoskr/x-public-capture.token
+# RATATOSKR__PUBLIC_CAPTURE__POST_PRICE_MICROUSD=5000
+# RATATOSKR__PUBLIC_CAPTURE__USER_PRICE_MICROUSD=10000
 RATATOSKR__PUBLIC_CAPTURE__API_BASE_URL=https://api.x.com
 # Optional. An absolute path to a PEM file whose certificates the public-capture client trusts in
 # addition to the host trust store, for an operator behind a TLS-inspecting proxy. It applies to
@@ -36,9 +40,10 @@ RATATOSKR__PUBLIC_CAPTURE__MAX_ATTEMPTS=5
 RATATOSKR__PUBLIC_CAPTURE__BATCH_SIZE=8
 RATATOSKR__PUBLIC_CAPTURE__POLL_INTERVAL_SECONDS=2
 
-# Paid reads of the owner's bookmark list by `ratatoskr-x-bookmarks`; the service itself does not use
-# them. Limits and prices have no default, and the program refuses to start (exit 78) without them.
-# They cover one UTC day of the whole X app. Money is in millionths of a US dollar: 5000 is $0.005.
+# Paid reads of the owner's bookmark list by `ratatoskr-x-bookmarks`. Limits and prices have no
+# default, and the program refuses to start (exit 78) without them. The two DAILY limits cover one UTC
+# day of the whole X app: the reads of captured links above count too. Money is in millionths of a US
+# dollar: 5000 is $0.005.
 # docs/specs/live-bookmark-source.md says what to set up at X first, the spending limit included.
 # One page of 100 posts is charged with its worst case first, 100 posts and 1100000 here, so a lower
 # daily limit is refused.

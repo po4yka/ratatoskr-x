@@ -97,6 +97,7 @@ async fn probe_inside_a_process_whose_host_store_trusts_one_ca() {
         resolver(&extra_url, None)
             .resolve(POST_ID)
             .await
+            .outcome
             .expect_err("the extra CA is unknown to the host store"),
         PublicPostFailure::Transient
     );
@@ -105,10 +106,12 @@ async fn probe_inside_a_process_whose_host_store_trusts_one_ca() {
     resolver(&platform_url, with_extra)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect("the platform root is still trusted beside the extra CA");
     resolver(&extra_url, with_extra)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect("the extra CA is trusted");
     std::fs::write(marker, "passed").expect("the marker is written");
 }

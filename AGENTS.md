@@ -148,16 +148,18 @@ Platform sessions, Telegram interactions, local collections and tags, or another
 8. Use only the official API. Do not add browser cookies, password automation, hidden endpoints or
    scraping, and do not bypass private or protected access.
 9. Every account, bookmark, folder and capture query is scoped to the internal owner. The explicit
-   lane publishes only what the public call returned for that owner, because `x_archive.posts` is
-   shared by provider ID and can hold text that only another account may read.
+   lane publishes only what the public call returned for that owner or the browser of that owner
+   sent, because `x_archive.posts` is shared by provider ID and can hold text that only another
+   account may read.
 10. Posts, links, media metadata and archives are untrusted: they never run or call a tool. Keep
     private text and raw responses out of logs, and usernames, text and URLs out of metric labels.
 11. A post is `active`, `deleted`, `protected`, `author_suspended`, `unavailable` or `unknown`. A
     failed call, a lost scope or a gap in a partial response is not evidence of deletion.
 12. State and its outbox row commit in one transaction, and handlers are idempotent under redelivery.
     Keep a `social.source.removed.v1` row until Knowledge acknowledges it: no other copy can be resent.
-13. Reserve account budget before each sync, write or compliance call; the explicit lane has a retry
-    limit instead. Save a pagination token only after its batch commits.
+13. Reserve account budget before each sync, write or compliance call; the explicit lane
+    reserves the daily limit of the X app instead. Save a pagination token only after its batch
+    commits.
 14. Write only to `x_archive`, with no foreign key to another schema.
 
 ## Where the detailed rules are

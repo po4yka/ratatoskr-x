@@ -21,7 +21,7 @@ that the tables must keep.
 | bookmarks | `bookmarks`, `sync_runs`, `snapshots`, `snapshot_bookmark_items`, `bookmark_snapshot_authority`, `bookmark_incremental_state`, `bookmark_reconciliation_repairs` |
 | folders | `bookmark_folders`, `bookmark_folder_items`, `snapshot_folder_membership_items`, `folder_membership_snapshot_authority`, `folder_membership_observations`, `folder_capability_limits` |
 | write-back | `bookmark_write_authorizations`, `bookmark_write_consents`, `bookmark_write_operations`, `bookmark_write_audit_events` |
-| sources | `social_sources`, `social_source_revisions`, `explicit_captures`, `explicit_sources`, `knowledge_analysis_links`, `article_captures`, `post_article_links` |
+| sources | `social_sources`, `social_source_revisions`, `explicit_captures`, `explicit_sources`, `explicit_source_removals`, `knowledge_analysis_links`, `article_captures`, `post_article_links` |
 | compliance | `compliance_revalidation_ledger`, `tombstones` |
 | messaging | `outbox`, `inbox` |
 
@@ -66,10 +66,12 @@ that the tables must keep.
 - A source of an account has a stable id, a content digest and an explicit removal state. The pair of source and digest
   identifies a retained revision, and a Knowledge link refers to exactly one of them.
 - An explicit capture keeps the command id, the operation id, the owner, the provider post id, the original permalink, the
-  capture time, the browser provenance, the retry counters and `reported_at`. The provider post id is null only in an
-  `unavailable` row.
-- An explicit source is unique for an owner and a provider post, and holds only what the public request returned for that
-  owner.
+  capture time, the time when Platform issued the command, the acquisition, the retry counters and `reported_at`. The
+  provider post id is null only in an `unavailable` row. It never holds a text.
+- An explicit source is unique for an owner and a provider post, and holds only what the captures of that owner gave. A
+  text has an origin, `official_api` or `browser_extension`, and the time of its command. A source without a text has no
+  digest, and one without a digest was never published.
+- An explicit source removal keeps the time when X said that a post is deleted, for an owner and a provider post.
 - An article capture is unique for an account and a canonical link. It holds the operation and correlation, the state
   `requested`, `completed` or `failed`, and an optional document id and Document IR BlobRef. Several posts can refer to it.
 - Ledger rows and tombstones belong to an account and a source. They hold no credential and no provider content.

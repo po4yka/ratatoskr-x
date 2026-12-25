@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use metrics_exporter_prometheus::PrometheusBuilder;
 use serde_json::json;
-use wiremock::matchers::{header, method, path, query_param};
+use wiremock::matchers::{header, method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use x_sync::test_support::TlsFake;
 use x_sync::{AppBearerResolver, PublicPostConfigError, PublicPostFailure, PublicPostResolver};
@@ -62,6 +62,7 @@ async fn failure_for(response: ResponseTemplate) -> PublicPostFailure {
     resolver(&server)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect_err("the response is not a post")
 }
 
@@ -74,17 +75,14 @@ async fn a_public_post_resolves_with_the_documented_app_only_request() {
         .and(query_param("ids", POST_ID))
         .and(query_param(
             "expansions",
-            "author_id,attachments.media_keys,referenced_tweets.id",
+            "author_id",
         ))
         .and(query_param(
             "tweet.fields",
             "created_at,text,entities,note_tweet,lang,conversation_id,public_metrics,referenced_tweets,attachments",
         ))
         .and(query_param("user.fields", "username,name"))
-        .and(query_param(
-            "media.fields",
-            "type,url,preview_image_url,width,height,alt_text,duration_ms",
-        ))
+        .and(query_param_is_missing("media.fields"))
         .respond_with(ResponseTemplate::new(200).set_body_json(post_envelope()))
         .expect(1)
         .mount(&server)
@@ -93,6 +91,7 @@ async fn a_public_post_resolves_with_the_documented_app_only_request() {
     let post = resolver(&server)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect("the public post resolves");
 
     assert_eq!(post.provider_id, POST_ID);
@@ -160,10 +159,47 @@ async fn throttling_and_server_errors_are_transient() {
 /// A payment-required plan problem and a request timeout say nothing about the post, so neither
 /// may end a capture for good.
 #[tokio::test]
-async fn a_plan_problem_and_a_request_timeout_are_transient() {
-    for status in [402_u16, 408] {
+async fn a_plan_problem_and_a_request_timeout_say_nothing_about_the_post() {
+    for (status, expected) in [
+        (402_u16, PublicPostFailure::CreditsExhausted),
+        (408, PublicPostFailure::Transient),
+    ] {
         let failure = failure_for(ResponseTemplate::new(status)).await;
-        assert_eq!(failure, PublicPostFailure::Transient, "{status}");
+        assert_eq!(failure, expected, "{status}");
+    }
+}
+
+/// X bills what an answer returned. An answer that nobody could read may have been billed.
+#[tokio::test]
+async fn an_answer_says_what_it_returned() {
+    let deleted = json!({"errors": [{
+        "type": "https://api.twitter.com/2/problems/resource-not-found"
+    }]});
+    let slow = ResponseTemplate::new(200)
+        .set_body_json(post_envelope())
+        .set_delay(Duration::from_secs(3));
+    for (response, returned) in [
+        (
+            ResponseTemplate::new(200).set_body_json(post_envelope()),
+            Some((1, 1)),
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(deleted),
+            Some((0, 0)),
+        ),
+        (ResponseTemplate::new(503), Some((0, 0))),
+        (ResponseTemplate::new(200).set_body_string("no json"), None),
+        (slow, None),
+    ] {
+        let server = MockServer::start().await;
+        serve(&server, response).await;
+        let answer = resolver(&server).resolve(POST_ID).await;
+        assert_eq!(
+            answer.returned.map(|held| (held.posts, held.users)),
+            returned,
+            "{:?}",
+            answer.outcome
+        );
     }
 }
 
@@ -196,6 +232,7 @@ async fn a_refused_connection_is_transient() {
     let failure = resolver
         .resolve(POST_ID)
         .await
+        .outcome
         .expect_err("nothing is listening");
     assert_eq!(failure, PublicPostFailure::Transient);
 }
@@ -251,6 +288,7 @@ async fn redirects_are_never_followed() {
     let failure = resolver(&server)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect_err("a redirect is not a post");
 
     assert_eq!(failure, PublicPostFailure::Transient);
@@ -269,6 +307,7 @@ async fn the_token_never_appears_in_debug_output_or_errors() {
     let failure = resolver
         .resolve(POST_ID)
         .await
+        .outcome
         .expect_err("the credential is rejected");
     let failure = format!("{failure} {failure:?}");
     assert!(!failure.contains(TOKEN), "{failure}");
@@ -294,6 +333,7 @@ async fn a_private_ca_is_trusted_only_when_configured() {
     let refused = https_resolver(&fake.base_url(), None)
         .resolve(POST_ID)
         .await
+        .outcome
         .expect_err("a certificate from an unknown CA is not trusted");
     assert_eq!(refused, PublicPostFailure::Transient);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -313,6 +353,7 @@ async fn a_private_ca_is_trusted_only_when_configured() {
     let post = https_resolver(&fake.base_url(), Some(fake.ca_pem().as_bytes()))
         .resolve(POST_ID)
         .await
+        .outcome
         .expect("the configured CA makes the certificate trusted");
     assert_eq!(post.provider_id, POST_ID);
     assert_eq!(fake.requests(), 1);

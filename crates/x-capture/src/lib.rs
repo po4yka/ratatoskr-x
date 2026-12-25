@@ -1,19 +1,14 @@
-//! Explicit browser-capture command validation for the X bounded context.
+//! Explicit capture command validation for the X bounded context.
 
 use chrono::{DateTime, Utc};
 use ratatoskr_event_envelope::CommandEnvelope;
-use ratatoskr_identifiers::{CommandId, EntityRef, EventId, OperationId, UserId};
-use ratatoskr_operation_contracts::OperationReported;
+use ratatoskr_identifiers::{UserId, WireTimestamp};
 use ratatoskr_service_runtime::{BoxError, Handler, Incoming, Outcome};
 use ratatoskr_social_contracts::{
     AcquisitionMethod, SavedAuthority, SocialCaptureProvider, SocialCaptureRequested,
-    SocialContractError, SourceUnavailability, queued_report, report_envelope, unavailable_report,
 };
-use sqlx::{PgConnection, PgTransaction};
-use x_persistence::outbox::{OutboxError, enqueue_event};
-
-/// The producer name every X operation report carries.
-const REPORT_PRODUCER: &str = "ratatoskr-x";
+use sqlx::PgTransaction;
+use x_sync::{CaptureMethod, CaptureRequest, PublicCaptureError, accept_capture, refuse_capture};
 
 /// The only `JetStream` subject the X browser-capture consumer may receive.
 pub const COMMAND_SUBJECT: &str = "cmd.x.capture.requested.v1";
@@ -27,21 +22,37 @@ pub const COMMAND_SUBJECT: &str = "cmd.x.capture.requested.v1";
 ///
 /// Returns [`CaptureCommandError`] when the payload, provider, or closed provenance is invalid.
 pub fn validate_browser_capture(command: &CommandEnvelope) -> Result<(), CaptureCommandError> {
+    let (_, capture) = owned_capture(command)?;
+    capture_method(&capture).map(|_| ())
+}
+
+/// The payload of a capture command for X and the owner that it names.
+fn owned_capture(
+    command: &CommandEnvelope,
+) -> Result<(UserId, SocialCaptureRequested), CaptureCommandError> {
     let capture = command
         .payload_as::<SocialCaptureRequested>()
         .map_err(|_| CaptureCommandError::InvalidPayload)?;
     if capture.provider != SocialCaptureProvider::X {
         return Err(CaptureCommandError::WrongProvider);
     }
-    if capture.acquisition != AcquisitionMethod::BrowserExtension
-        || capture.saved_authority != SavedAuthority::ExplicitUserCapture
-    {
+    let owner = command
+        .tenant_id
+        .ok_or(CaptureCommandError::MissingTenant)?
+        .user_id();
+    Ok((owner, capture))
+}
+
+/// The two ways in which Platform sends an explicit capture.
+fn capture_method(capture: &SocialCaptureRequested) -> Result<CaptureMethod, CaptureCommandError> {
+    if capture.saved_authority != SavedAuthority::ExplicitUserCapture {
         return Err(CaptureCommandError::InvalidProvenance);
     }
-    if command.tenant_id.is_none() {
-        return Err(CaptureCommandError::MissingTenant);
+    match capture.acquisition {
+        AcquisitionMethod::BrowserExtension => Ok(CaptureMethod::BrowserExtension),
+        AcquisitionMethod::SentLink => Ok(CaptureMethod::SentLink),
+        _ => Err(CaptureCommandError::InvalidProvenance),
     }
-    Ok(())
 }
 
 /// The hosts whose status permalinks Platform accepts for X.
@@ -60,6 +71,11 @@ const STATUS_HOSTS: [&str; 6] = [
 /// The id is returned only when it is 1 to 19 decimal digits, the range the schema admits.
 #[must_use]
 pub fn status_id_from_permalink(permalink: &str) -> Option<&str> {
+    status_address(permalink).map(|(id, _)| id)
+}
+
+/// The status id of a permalink and the handle in front of it, when that is one.
+fn status_address(permalink: &str) -> Option<(&str, Option<&str>)> {
     let (scheme, rest) = permalink.split_once("://")?;
     if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
         return None;
@@ -72,10 +88,24 @@ pub fn status_id_from_permalink(permalink: &str) -> Option<&str> {
         return None;
     }
     let path = path.split(['?', '#']).next()?;
-    let mut segments = path.split('/');
+    let mut segments = path.split('/').peekable();
+    // `/i/status/<id>` and `/i/web/status/<id>` name no author.
+    let handle = segments
+        .peek()
+        .copied()
+        .filter(|segment| *segment != "i" && is_handle(segment));
     segments.find(|segment| matches!(*segment, "status" | "statuses"))?;
     let id = segments.next()?;
-    (matches!(id.len(), 1..=19) && id.bytes().all(|byte| byte.is_ascii_digit())).then_some(id)
+    let is_id = matches!(id.len(), 1..=19) && id.bytes().all(|byte| byte.is_ascii_digit());
+    is_id.then_some((id, handle))
+}
+
+/// A handle has 1 to 15 letters, digits and underscores.
+fn is_handle(segment: &str) -> bool {
+    matches!(segment.len(), 1..=15)
+        && segment
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 /// Applies each capture command of the durable, in one transaction with its inbox row.
@@ -88,122 +118,66 @@ impl Handler for BrowserCaptureHandler {
         transaction: &mut PgTransaction<'_>,
         message: &Incoming,
     ) -> Result<Outcome, BoxError> {
-        let applied = match CommandEnvelope::from_json(&message.payload) {
-            Ok(command) => persist_browser_capture(transaction, &command).await,
-            Err(_) => Err(CaptureCommandError::InvalidPayload.into()),
-        };
-        match applied {
+        match apply(transaction, message).await {
             Ok(true) => Ok(Outcome::Applied),
             Ok(false) => Ok(Outcome::Skipped),
-            Err(error) if error.is_permanent() => {
+            Err(DeliveryError::Command(error)) => {
                 tracing::warn!(%error, "refusing a social capture command");
                 Ok(Outcome::Rejected)
             }
-            Err(error) => Err(error.into()),
+            Err(DeliveryError::Capture(error)) => Err(error.into()),
         }
     }
 }
 
-/// Stores the owner-scoped capture of one command and queues its operation report: `queued` for a
-/// capture that the resolution worker will pick up, or a terminal `failed` report for a permalink
-/// that names no status (so the operation never hangs).
+/// Stores the owner-scoped capture of one command and answers its operation, see
+/// [`accept_capture`]. Returns `false` when the capture of this command exists already: the inbox
+/// forgets a command after 8 days, and the capture keeps its identity for longer.
 ///
-/// Returns `false` when the capture of this command exists already. The inbox forgets a command
-/// after 8 days, and the capture keeps its identity for longer.
-///
-/// # Errors
-///
-/// Returns [`DeliveryError`] when the command is invalid or a statement fails.
-async fn persist_browser_capture(
-    connection: &mut PgConnection,
-    command: &CommandEnvelope,
+/// A command whose owner and operation are known never leaves that operation open, so one that
+/// this lane cannot map reports `failed` before it is refused.
+async fn apply(
+    transaction: &mut PgTransaction<'_>,
+    message: &Incoming,
 ) -> Result<bool, DeliveryError> {
-    validate_browser_capture(command)?;
-    let capture = command
-        .payload_as::<SocialCaptureRequested>()
+    let command = CommandEnvelope::from_json(&message.payload)
         .map_err(|_| CaptureCommandError::InvalidPayload)?;
-    let owner = command
-        .tenant_id
-        .ok_or(CaptureCommandError::MissingTenant)?
-        .user_id();
-    let captured_at: DateTime<Utc> = capture
-        .captured_at
+    let (owner, capture) = owned_capture(&command)?;
+    let now = Utc::now();
+    let mapped = capture_method(&capture).and_then(|method| {
+        let times = (instant(&capture.captured_at)?, instant(&command.issued_at)?);
+        Ok((method, times))
+    });
+    let (method, (captured_at, issued_at)) = match mapped {
+        Ok(mapped) => mapped,
+        Err(error) => {
+            let operation = capture.operation_id;
+            refuse_capture(transaction, command.command_id, operation, owner).await?;
+            return Err(error.into());
+        }
+    };
+    let (post, handle) = status_address(capture.original_permalink.as_str()).unzip();
+    let request = CaptureRequest {
+        command_id: command.command_id,
+        operation_id: capture.operation_id,
+        owner,
+        provider_post_id: post.map(ToOwned::to_owned),
+        author_handle: handle.flatten().map(ToOwned::to_owned),
+        original_permalink: capture.original_permalink.as_str().to_owned(),
+        method,
+        captured_at,
+        issued_at,
+        text: capture.text.map(|text| text.as_str().to_owned()),
+    };
+    Ok(accept_capture(transaction, &request, now).await?)
+}
+
+/// A time of the contract as the database keeps it.
+fn instant(value: &WireTimestamp) -> Result<DateTime<Utc>, CaptureCommandError> {
+    value
         .to_wire()
         .parse()
-        .map_err(|_| DeliveryError::InvalidTimestamp)?;
-    let capture_id = uuid::Uuid::now_v7();
-    let provider_post_id = status_id_from_permalink(capture.original_permalink.as_str());
-    let report = match provider_post_id {
-        Some(_) => queued_report(capture.operation_id)?,
-        None => unavailable_report(capture.operation_id, SourceUnavailability::Inaccessible)?,
-    };
-    let stored = sqlx::query(
-        "insert into x_archive.explicit_captures \
-         (capture_id, command_id, operation_id, owner, provider_post_id, original_permalink, \
-          captured_at, acquisition, saved_authority, status, reported_at) \
-         values ($1, $2, $3, $4, $5, $6, $7, 'browser_extension', 'explicit_user_capture', $8, \
-                 case when $5::text is null then now() end) \
-         on conflict (command_id) do nothing",
-    )
-    .bind(capture_id)
-    .bind(command.command_id.to_string())
-    .bind(capture.operation_id.0)
-    .bind(owner.0)
-    .bind(provider_post_id)
-    .bind(capture.original_permalink.as_str())
-    .bind(captured_at)
-    .bind(if provider_post_id.is_some() {
-        "accepted"
-    } else {
-        "unavailable"
-    })
-    .execute(&mut *connection)
-    .await
-    .map_err(DeliveryError::Persistence)?;
-    if stored.rows_affected() == 0 {
-        return Ok(false);
-    }
-    queue_report(
-        connection,
-        ReportFacts {
-            owner,
-            operation: capture.operation_id,
-            capture_id,
-            command_id: command.command_id,
-        },
-        &report,
-    )
-    .await?;
-    Ok(true)
-}
-
-/// What identifies the operation report of one capture.
-struct ReportFacts {
-    owner: UserId,
-    operation: OperationId,
-    capture_id: uuid::Uuid,
-    command_id: CommandId,
-}
-
-/// Queues the complete `platform.operation.reported.v1` envelope for `report`.
-async fn queue_report(
-    connection: &mut PgConnection,
-    facts: ReportFacts,
-    report: &OperationReported,
-) -> Result<(), DeliveryError> {
-    let aggregate = EntityRef::parse(&format!("capture:{}", facts.capture_id))
-        .map_err(|_| DeliveryError::InvalidIdentifier)?;
-    let envelope = report_envelope(
-        REPORT_PRODUCER,
-        facts.owner,
-        facts.operation,
-        aggregate,
-        facts.command_id,
-        EventId::new_v7(),
-        report,
-    )?;
-    enqueue_event(connection, &envelope).await?;
-    Ok(())
+        .map_err(|_| CaptureCommandError::InvalidPayload)
 }
 
 /// Why a browser social-capture command cannot enter the X bounded context.
@@ -211,10 +185,10 @@ async fn queue_report(
 #[non_exhaustive]
 pub enum CaptureCommandError {
     /// The command payload does not use the published social capture grammar.
-    #[error("the command payload is not a social browser capture")]
+    #[error("the command payload is not a social capture")]
     InvalidPayload,
-    /// The command's provenance is not the explicit browser-capture lane.
-    #[error("the social capture provenance is not an explicit browser capture")]
+    /// The command's provenance is not the explicit capture lane.
+    #[error("the social capture provenance is not an explicit capture")]
     InvalidProvenance,
     /// The command does not belong to X.
     #[error("the social capture command is not owned by X")]
@@ -224,32 +198,13 @@ pub enum CaptureCommandError {
     MissingTenant,
 }
 
-/// Why a command could not be durably accepted by the X owner.
+/// Why a command was not applied.
 #[derive(Debug, thiserror::Error)]
 enum DeliveryError {
-    /// The command is not a valid X browser capture.
+    /// The command is not a valid X capture, and a redelivery can never change that.
     #[error(transparent)]
     Command(#[from] CaptureCommandError),
-    /// The X-owned transaction could not complete.
-    #[error("the X browser capture could not be persisted")]
-    Persistence(#[source] sqlx::Error),
-    /// A contract timestamp failed conversion to the database representation.
-    #[error("the X browser capture timestamp is invalid")]
-    InvalidTimestamp,
-    /// A locally minted identifier failed its contract grammar.
-    #[error("the X browser capture identifier is invalid")]
-    InvalidIdentifier,
-    /// The operation report could not be built.
-    #[error("the X browser capture report cannot be built")]
-    Report(#[from] SocialContractError),
-    /// The operation report could not be queued.
-    #[error("the X browser capture report cannot be queued")]
-    Outbox(#[from] OutboxError),
-}
-
-impl DeliveryError {
-    /// Whether redelivery can never change the outcome: the command itself is unacceptable.
-    fn is_permanent(&self) -> bool {
-        matches!(self, Self::Command(_) | Self::InvalidTimestamp)
-    }
+    /// The capture could not be stored or answered. The broker delivers the command again.
+    #[error(transparent)]
+    Capture(#[from] PublicCaptureError),
 }
