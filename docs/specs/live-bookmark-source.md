@@ -9,6 +9,7 @@ starts the program by itself.
 | Command | Effect |
 |---|---|
 | `connect <user-uuid>` | connects the X account of a user, see [oauth-connection](oauth-connection.md#the-connect-command) |
+| `disconnect <user-uuid>` | ends that connection, see [oauth-connection](oauth-connection.md#the-disconnect-command) |
 | `sync` | one [incremental scan](bookmark-incremental-scan.md); a second one from the newest bookmark follows after a continued scan and after a rejected token |
 | `estimate`, `full-pass` | prints the highest cost of a full pass, the days it takes and the use of today; sends nothing to X |
 | `full-pass --yes` | reads the whole list, or continues an interrupted full pass |

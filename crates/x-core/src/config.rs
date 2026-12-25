@@ -275,7 +275,7 @@ impl Default for XConfig {
             oauth: OauthConfig {
                 authorize_url: "https://x.com/i/oauth2/authorize".to_owned(),
                 token_url: "https://api.x.com/2/oauth2/token".to_owned(),
-                revocation_url: "https://api.x.com/2/oauth2/token".to_owned(),
+                revocation_url: "https://api.x.com/2/oauth2/revoke".to_owned(),
                 client_id: None,
                 client_secret: None,
                 redirect_uri: None,
