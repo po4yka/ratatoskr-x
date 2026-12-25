@@ -40,6 +40,10 @@ cargo build --workspace --locked --release
 `cargo deny --locked check` runs in its own `deny` job in the same workflow, not in the gate above,
 so a new RustSec advisory cannot hide a clippy or test failure behind it.
 
+The `artifact` job builds the `Dockerfile` on `linux/arm64` and runs both programs once. To repeat it on your
+machine: `docker build --build-arg RATATOSKR_GIT_SHA=local -t ratatoskr-x:ci .`, then
+`bash .github/scripts/smoke-artifact.sh ratatoskr-x:ci local`.
+
 ### Broker fixture and public-capture credential
 
 The X service needs three Edge-preprovisioned durables: `ratatoskr_x_browser_capture` on `ratatoskr_commands`, filtered to `cmd.x.capture.requested.v1`, `ratatoskr_x_extractor_reports` on `ratatoskr_events`, filtered to `evt.platform.operation.reported.v1` with explicit acks and a 30 second ack wait, and `ratatoskr_x_deletion_acks` on `ratatoskr_events`, filtered to `evt.knowledge.deletion.acknowledged.v1` with explicit acks and a 30 second ack wait (Knowledge's acknowledgement of a removal, `RATATOSKR__TOMBSTONE__RESEND_AFTER_SECONDS` and `RATATOSKR__TOMBSTONE__RESEND_CAP_SECONDS` set how long X waits before it publishes an unacknowledged removal again). In deployment configure `RATATOSKR__BUS__URL` and the absolute `RATATOSKR__BUS__NKEY_SEED_PATH`; do not put an NKey seed in an environment value or a URL. The service only opens and validates the durables, and it is not ready until both streams and all three durables exist; `services/x/tests/smoke.rs` shows the exact configuration.

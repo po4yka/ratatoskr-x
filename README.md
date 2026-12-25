@@ -389,6 +389,8 @@ Every sync run records mode, pages, cursors, request budget, completeness, warni
 
 ### Deployment
 
+The host installs the two programs from the published `linux/arm64` artifact and runs them with the units in `deploy/systemd/`. [`deployment`](docs/specs/deployment.md) lists the units, the files they need and what the owner adds.
+
 The host runs one PostgreSQL database, `ratatoskr`, and every service connects to it as its own role. Provision this service in this order: Platform's `01-database-and-roles.sql`, the first Edge start, Platform's `02-grants.sql`, then `deploy/postgres/role.sql` of this repository as a PostgreSQL administrator (it creates `ratatoskr_x` without a password, with `connect` and `create` on `ratatoskr`; set the password with `\password ratatoskr_x`), then the NKey seed at `/etc/ratatoskr/x.nkey`, the bearer token file when captured links are to be read, `/etc/ratatoskr/x.conf` from `deploy/systemd/x.conf.example`, and the public key of the X stanza in the NATS `authorization.users` list. The service creates its `x_archive` schema from `schema.sql` at start.
 
 ## Project status
