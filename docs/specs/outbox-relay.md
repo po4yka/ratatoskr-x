@@ -7,16 +7,16 @@ says how this service uses them.
 
 ## Rows
 
-- Every row holds a complete canonical envelope: an `EventEnvelope` for operation reports and social source
-  facts, a `CommandEnvelope` with `ContentCaptureRequested` for a linked article.
+- Every row holds a complete canonical envelope: an `EventEnvelope` for operation reports, notifications and
+  social source facts, a `CommandEnvelope` with `ContentCaptureRequested` for a linked article.
 - The `message_id` equals the envelope id and goes out as `Nats-Msg-Id`. The producer is `ratatoskr-x` and the
   tenant is `user:<owner>`.
 - `occurred_at` of a social fact is the time at which the service writes the fact. It is neither the time of the
   capture nor the publication time of the post.
 - The linked-article command uses the SHA-256 of the capture id as its idempotency key.
-- The database accepts only five subjects: `evt.platform.operation.reported.v1`,
-  `evt.social.source.captured.v1`, `evt.social.source.updated.v1`, `evt.social.source.removed.v1` and
-  `cmd.content.capture.requested.v1`.
+- The database accepts only six subjects: `evt.platform.operation.reported.v1`,
+  `evt.platform.notification.raised.v1`, `evt.social.source.captured.v1`, `evt.social.source.updated.v1`,
+  `evt.social.source.removed.v1` and `cmd.content.capture.requested.v1`.
 
 ## Publishing
 

@@ -14,6 +14,9 @@ CREATE TABLE IF NOT EXISTS x_archive.accounts (
     state            text NOT NULL DEFAULT 'connected'
         CHECK (state IN ('connected', 'refresh_required', 'reauth_required',
                          'revoked', 'suspended', 'paused')),
+    -- What the user was last told about the bookmark sync, or null while nothing blocks it.
+    sync_block       text
+        CHECK (sync_block IN ('connection', 'app', 'credits', 'daily_limit', 'full_pass')),
     created_at       timestamptz NOT NULL DEFAULT now(),
     updated_at       timestamptz NOT NULL DEFAULT now()
 );
@@ -594,6 +597,7 @@ CREATE TABLE IF NOT EXISTS x_archive.outbox (
         CHECK (published_at IS NULL OR undeliverable_at IS NULL),
     CONSTRAINT outbox_subject_is_known
         CHECK (subject IN ('evt.platform.operation.reported.v1',
+                           'evt.platform.notification.raised.v1',
                            'evt.social.source.captured.v1',
                            'evt.social.source.updated.v1',
                            'evt.social.source.removed.v1',

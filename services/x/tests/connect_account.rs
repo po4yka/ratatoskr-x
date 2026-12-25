@@ -218,10 +218,12 @@ async fn the_owner_connects_and_connects_again() {
     stage.grants("first", SCOPES, "1001").await;
     let first = stage.connect(OWNER, accepted);
     let after_first = (stage.accounts().await, stage.credentials().await);
-    sqlx::query("update x_archive.accounts set state = 'reauth_required'")
-        .execute(stage.test.database.pool())
-        .await
-        .expect("the account changes");
+    sqlx::query(
+        "update x_archive.accounts set state = 'reauth_required', sync_block = 'connection'",
+    )
+    .execute(stage.test.database.pool())
+    .await
+    .expect("the account changes");
     // The first grant was extended with the permission to change bookmarks.
     sqlx::query(
         "insert into x_archive.bookmark_write_authorizations \
@@ -240,6 +242,10 @@ async fn the_owner_connects_and_connects_again() {
             .fetch_all(stage.test.database.pool())
             .await
             .expect("the write authorization is readable");
+    let block: Option<String> = sqlx::query_scalar("select sync_block from x_archive.accounts")
+        .fetch_one(stage.test.database.pool())
+        .await
+        .expect("one account");
     stage.test.cleanup().await.expect("cleanup");
 
     let connected = vec![(OWNER, "1001".to_owned(), "connected".to_owned())];
@@ -256,6 +262,7 @@ async fn the_owner_connects_and_connects_again() {
         "one account, and the tokens of the first grant are erased"
     );
     assert_eq!(write_authority, ["revoked"], "the new grant is read-only");
+    assert_eq!(block, None, "the user is told of the next lost connection");
 }
 
 #[tokio::test(flavor = "multi_thread")]

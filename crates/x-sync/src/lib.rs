@@ -10,6 +10,7 @@ mod incremental;
 mod knowledge;
 pub mod library;
 mod listing;
+mod notices;
 mod official_bookmarks;
 mod pages;
 mod persist;
@@ -42,6 +43,7 @@ pub use public_post::{
 };
 
 pub use listing::{RunTotals, run_totals};
+pub use notices::{SyncBlock, note_lost_connections, note_sync_block};
 
 pub use folders::{
     FolderCapability, FolderMembershipPage, FolderMembershipPageSource,

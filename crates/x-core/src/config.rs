@@ -95,7 +95,7 @@ pub struct PublicCaptureConfig {
 pub struct LiveBookmarksConfig {
     /// Base URL of the X API; `https` only.
     pub api_base_url: String,
-    /// Posts for each request, 1 to 100.
+    /// Posts for each request, 1 to 100. A sync pays for one whole page even when nothing is new.
     pub page_size: u32,
     /// The most posts that one UTC day may read, for the whole X app.
     pub daily_post_limit: Option<u32>,
@@ -324,7 +324,7 @@ impl Default for XConfig {
             },
             live_bookmarks: LiveBookmarksConfig {
                 api_base_url: "https://api.x.com".to_owned(),
-                page_size: 100,
+                page_size: 20,
                 daily_post_limit: None,
                 daily_cost_limit_microusd: None,
                 post_price_microusd: None,

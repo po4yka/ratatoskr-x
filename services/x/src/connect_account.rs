@@ -16,6 +16,7 @@ use x_oauth::service::{ConnectionService, Revocation};
 use x_oauth::token_client::TokenClient;
 use x_persistence::database::Database;
 use x_persistence::read_connections::account_of_user;
+use x_sync::note_sync_block;
 
 use crate::bookmarks::{BookmarkCommandError, Report};
 
@@ -72,7 +73,7 @@ pub async fn run(
         config.oauth.clone(),
     );
     match change {
-        Change::Connect => connect(config, &service, user).await,
+        Change::Connect => connect(config, database, &service, user).await,
         Change::Disconnect => disconnect(database, &service, user).await,
     }
 }
@@ -111,6 +112,7 @@ async fn disconnect(
 /// connection.
 async fn connect(
     config: &XConfig,
+    database: &Database,
     service: &ConnectionService,
     user: Uuid,
 ) -> Result<Report, BookmarkCommandError> {
@@ -127,6 +129,8 @@ async fn connect(
         .finish_read_connection(user, &redirected)
         .await
         .map_err(connect)?;
+    // The user hears of the next lost connection again.
+    note_sync_block(database, account, None, chrono::Utc::now()).await?;
     Ok(Report {
         text: format!("connected: account {account}\n"),
         exit_code: 0,
