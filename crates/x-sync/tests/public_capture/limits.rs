@@ -47,7 +47,7 @@ async fn end_of(
 }
 
 /// The link is stored without a text, its operation succeeded, and no consumer hears of it.
-async fn assert_only_the_link(test: &TestDatabase, capture: &Seeded) -> Uuid {
+pub(crate) async fn assert_only_the_link(test: &TestDatabase, capture: &Seeded) -> Uuid {
     let (source_id, stored): (Uuid, Option<String>) = sqlx::query_as(
         "select source.social_source_id, source.text from x_archive.explicit_sources source \
            join x_archive.explicit_captures capture using (social_source_id) \

@@ -279,6 +279,27 @@ async fn an_older_command_does_not_take_back_a_newer_text() {
     database.cleanup().await.expect("cleanup");
 }
 
+/// The place of a post in the list of its owner follows Platform, and not the bus or a later text.
+#[tokio::test]
+async fn the_first_command_keeps_the_place_of_the_post() {
+    let database = TestDatabase::create().await.expect("a disposable database");
+    let owner = Uuid::now_v7();
+    let link = Command::new(owner).acquisition("sent_link");
+    deliver(&database, &link).await;
+    let text = Command::new(owner).text("A later text.").issued_at(LATER);
+    deliver(&database, &text).await;
+
+    let place: String = sqlx::query_scalar(
+        "select to_char(first_issued_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') \
+           from x_archive.explicit_sources",
+    )
+    .fetch_one(database.database.pool())
+    .await
+    .expect("one source");
+    assert_eq!(place, FIRST);
+    database.cleanup().await.expect("cleanup");
+}
+
 #[tokio::test]
 async fn the_text_of_one_owner_never_reaches_another() {
     let database = TestDatabase::create().await.expect("a disposable database");

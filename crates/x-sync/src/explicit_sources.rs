@@ -74,14 +74,25 @@ pub(crate) async fn removed_since(
 }
 
 /// Stores the link of a capture without a text. A source that exists keeps all that it has.
+///
+/// The place of a new source in a list is the first command for the post, which can be another one
+/// that still waits for the worker. A failed one and one from before a deletion do not count.
 pub(crate) async fn save_link(
     transaction: &mut Transaction<'_, Postgres>,
     capture: &Capture,
 ) -> Result<SocialSourceId, PublicCaptureError> {
     sqlx::query(
         "insert into x_archive.explicit_sources \
-           (social_source_id, owner, provider_post_id, acquisition, author_username, captured_at) \
-         values ($1, $2, $3, $4, $5, $6) on conflict (owner, provider_post_id) do nothing",
+           (social_source_id, owner, provider_post_id, acquisition, author_username, captured_at, \
+            first_issued_at) \
+         values ($1, $2, $3, $4, $5, $6, least($7, ( \
+           select min(earlier.issued_at) from x_archive.explicit_captures earlier \
+            where earlier.owner = $2 and earlier.provider_post_id = $3 \
+              and earlier.status <> 'unavailable' \
+              and not exists (select from x_archive.explicit_source_removals removal \
+                               where removal.owner = $2 and removal.provider_post_id = $3 \
+                                 and removal.removed_at >= earlier.issued_at)))) \
+         on conflict (owner, provider_post_id) do nothing",
     )
     .bind(Uuid::now_v7())
     .bind(capture.owner)
@@ -89,6 +100,7 @@ pub(crate) async fn save_link(
     .bind(&capture.acquisition)
     .bind(capture.author_handle.as_deref())
     .bind(capture.captured_at)
+    .bind(capture.issued_at)
     .execute(&mut **transaction)
     .await
     .map_err(PublicCaptureError::Query)?;

@@ -75,7 +75,7 @@ pub struct PostFacts {
     pub author: Option<String>,
     /// When the author published the post.
     pub published_at: Option<WireTimestamp>,
-    /// When the post came into the library of the owner.
+    /// The place of the post in the list: the scan or the command that brought it first.
     pub collected_at: WireTimestamp,
     /// Always empty: no fact of a source names its media yet.
     pub media: [(); 0],
@@ -138,7 +138,7 @@ macro_rules! library {
                  and bookmark.post_id = source.post_id \
                where account.internal_user_id = $1 and source.snapshot is not null \
                union all \
-               select social_source_id, created_at, provider_post_id collate \"C\", \
+               select social_source_id, first_issued_at, provider_post_id collate \"C\", \
                  author_username, published_at, coalesce(long_text, text), acquisition, \
                  'explicit_user_capture', text_issued_at, null, null, null \
                from x_archive.explicit_sources where owner = $1 \

@@ -691,6 +691,9 @@ CREATE INDEX IF NOT EXISTS explicit_captures_due_idx
     ON x_archive.explicit_captures (next_attempt_at)
     WHERE status = 'accepted';
 
+CREATE INDEX IF NOT EXISTS explicit_captures_post_idx
+    ON x_archive.explicit_captures (owner, provider_post_id);
+
 -- What one owner captured of one post: the text that the paid app-only call returned for this
 -- owner, or the text that the browser of this owner showed, or only the link. It is deliberately
 -- NOT derived from x_archive.posts: that table is shared per provider id across accounts, and
@@ -716,6 +719,9 @@ CREATE TABLE IF NOT EXISTS x_archive.explicit_sources (
     expanded_urls         jsonb NOT NULL DEFAULT '[]'::jsonb,
     current_content_digest jsonb,
     captured_at           timestamptz NOT NULL,
+    -- When Platform issued the first command for the post that was stored before this row and that
+    -- did not fail. No later capture changes it: it is the place of the post in a list.
+    first_issued_at       timestamptz NOT NULL,
     created_at            timestamptz NOT NULL DEFAULT now(),
     updated_at            timestamptz NOT NULL DEFAULT now(),
     UNIQUE (owner, provider_post_id),

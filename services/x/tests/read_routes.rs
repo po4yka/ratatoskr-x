@@ -49,7 +49,7 @@ impl Archive {
             .expect("the synthetic rows are stored");
     }
 
-    /// A captured post with a text of the browser, collected at `minute` past 06:00.
+    /// A captured post with a text of the browser, sent at `minute` past 06:00 and stored now.
     async fn capture(
         &self,
         owner: Uuid,
@@ -62,7 +62,7 @@ impl Archive {
         sqlx::query(
             "insert into x_archive.explicit_sources (social_source_id, owner, provider_post_id, \
                acquisition, author_username, text, text_origin, text_issued_at, captured_at, \
-               created_at) \
+               first_issued_at) \
              values ($1, $2, $3, case when $4::text is null then 'sent_link' \
                else 'browser_extension' end, 'fixture_author', $4, \
                case when $4 is not null then 'browser_extension' end, \
