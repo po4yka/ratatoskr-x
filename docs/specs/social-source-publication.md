@@ -22,6 +22,8 @@ reading the X schema. This file covers posts from account synchronization;
 
 ## Identity and provenance
 
+- The last published snapshot is stored with the source, for the [read routes](read-routes.md). It goes away with the
+  removal of the source.
 - A source belongs to one account and one post. Its `social_source_id` is a stable UUID that Ratatoskr
   assigns; it is not the X post id.
 - A source from bookmark synchronization has acquisition `official_api` and saved authority

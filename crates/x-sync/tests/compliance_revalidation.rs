@@ -378,7 +378,8 @@ async fn authoritative_deletion_records_tombstone_and_one_knowledge_deletion_req
     .await
     .expect("the ledger is readable");
     let source_state: (Option<DateTime<Utc>>, Option<String>) = sqlx::query_as(
-        "select removed_at, removal_reason from x_archive.social_sources where account_id = $1",
+        "select removed_at, removal_reason from x_archive.social_sources \
+         where account_id = $1 and snapshot is null",
     )
     .bind(account)
     .fetch_one(test.database.pool())

@@ -38,6 +38,7 @@ fn unknown_environment_key_is_refused() {
 fn absent_variables_yield_documented_defaults() {
     let config = XConfig::extract_from(&figment_with(&[])).expect("defaults must load");
     assert_eq!(config.admin.listen_addr, "127.0.0.1:9087");
+    assert_eq!(config.api.listen_addr, "127.0.0.1:8094");
     assert_eq!(config.database.max_connections, 5);
     assert_eq!(config.telemetry.log_format, LogFormat::Json);
     assert_eq!(config.telemetry.log_filter, "info");
@@ -478,4 +479,20 @@ fn paid_bookmark_reads_refuse_values_outside_their_range() {
     ] {
         assert!(report.contains(key), "{key}: {report}");
     }
+}
+
+/// The product listener trusts the user that Edge names in a header.
+#[test]
+fn the_product_listener_is_loopback_only() {
+    for address in ["0.0.0.0:8094", "192.0.2.1:8094", "localhost"] {
+        let error = XConfig::extract_from(&figment_with(&[("api.listen_addr", address.into())]))
+            .expect_err("an address that another host can reach is refused");
+        assert!(
+            error.report().contains("api.listen_addr"),
+            "{}",
+            error.report()
+        );
+    }
+    XConfig::extract_from(&figment_with(&[("api.listen_addr", "[::1]:8094".into())]))
+        .expect("loopback of IPv6 is accepted");
 }

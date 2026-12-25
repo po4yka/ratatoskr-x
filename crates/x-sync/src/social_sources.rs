@@ -245,12 +245,13 @@ impl From<SourceRow> for LoadedSource {
 pub(crate) async fn publish_bookmark_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
+    run_id: Uuid,
     post_ids: impl IntoIterator<Item = Uuid>,
     captured_at: DateTime<Utc>,
 ) -> Result<usize, SnapshotError> {
     let mut unpublished = 0;
     for post_id in post_ids {
-        if !publish_source(transaction, account_id, post_id, captured_at).await? {
+        if !publish_source(transaction, account_id, run_id, post_id, captured_at).await? {
             unpublished += 1;
         }
     }
@@ -284,6 +285,7 @@ async fn load_source(
 async fn publish_source(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
+    run_id: Uuid,
     post_id: Uuid,
     captured_at: DateTime<Utc>,
 ) -> Result<bool, SnapshotError> {
@@ -312,10 +314,12 @@ async fn publish_source(
         Err(SnapshotError::Contract(_)) => return Ok(false),
         Err(error) => return Err(error),
     };
+    let shown = serde_json::to_string(&snapshot).map_err(SnapshotError::Contract)?;
     let fact = if loaded.source_id.is_some() {
         sqlx::query(
             "update x_archive.social_sources set current_content_digest = $2::jsonb, \
-             captured_at = $3, acquisition = $4, saved_authority = $5, updated_at = now() \
+             captured_at = $3, acquisition = $4, saved_authority = $5, snapshot = $6::jsonb, \
+             updated_at = now() \
              where social_source_id = $1",
         )
         .bind(source_id)
@@ -323,6 +327,7 @@ async fn publish_source(
         .bind(captured_at)
         .bind(provenance.acquisition)
         .bind(provenance.saved_authority)
+        .bind(&shown)
         .execute(&mut **transaction)
         .await
         .map_err(SnapshotError::Query)?;
@@ -330,8 +335,10 @@ async fn publish_source(
     } else {
         sqlx::query(
             "insert into x_archive.social_sources (account_id, post_id, social_source_id, \
-             current_content_digest, acquisition, saved_authority, captured_at) \
-             values ($1, $2, $3, $4::jsonb, $5, $6, $7)",
+             current_content_digest, acquisition, saved_authority, captured_at, snapshot, \
+             collected_at) \
+             select $1, $2, $3, $4::jsonb, $5, $6, $7, $8::jsonb, started_at \
+               from x_archive.sync_runs where id = $9",
         )
         .bind(account_id)
         .bind(post_id)
@@ -340,6 +347,8 @@ async fn publish_source(
         .bind(provenance.acquisition)
         .bind(provenance.saved_authority)
         .bind(captured_at)
+        .bind(&shown)
+        .bind(run_id)
         .execute(&mut **transaction)
         .await
         .map_err(SnapshotError::Query)?;

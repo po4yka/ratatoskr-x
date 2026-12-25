@@ -16,6 +16,7 @@ to the shared database and broker, and stops.
 | Key after `RATATOSKR__` | Default and rule |
 |---|---|
 | `ADMIN__LISTEN_ADDR` | `127.0.0.1:9087`; any socket address is accepted |
+| `API__LISTEN_ADDR` | `127.0.0.1:8094`; loopback only, see [read-routes](read-routes.md) |
 | `DATABASE__URL`, `DATABASE__MAX_CONNECTIONS` | the PostgreSQL URL; 5 connections |
 | `TELEMETRY__LOG_FORMAT`, `TELEMETRY__LOG_FILTER` | `json` (or `pretty`); `info` |
 | `SECURITY__TOKEN_ENCRYPTION_KEY` | optional; base64url of exactly 32 bytes |
@@ -28,8 +29,8 @@ to the shared database and broker, and stops.
 ## Exit codes
 
 - 78: the configuration was rejected, or a configured public-capture bearer token file is absent, empty or
-  unreadable, or it comes without a price or a daily limit that admits one read, or the extra CA file is unreadable. No network listener was bound, no HTTP endpoint was
-  served, and the reason is on standard error.
+  unreadable, or it comes without a price or a daily limit that admits one read, or the extra CA file is
+  unreadable. No network listener was bound, no HTTP endpoint was served, and the reason is on standard error.
 - 1: any other start or runtime failure: telemetry, database, resolver or listener, or work that did not end
   within the shutdown window.
 - The broker is never a reason to exit, and neither is the NKey seed file or a background task that stops.
@@ -60,9 +61,9 @@ All four answers carry `Cache-Control: no-store`.
 
 ## Start and stop
 
-- The service binds the operator listener and serves it whether or not the broker answers. It tries to connect until it
+- The service binds the operator and the product listener and serves both whether or not the broker answers. It tries to connect until it
   succeeds, after 1 second at first and at most 30 seconds, and reads the NKey seed file for each attempt.
-- On SIGTERM or SIGINT readiness fails at once. The listener and the tasks get 15 seconds to finish, longer than one
+- On SIGTERM or SIGINT readiness fails at once. The listeners and the tasks get 15 seconds to finish, longer than one
   call to the X API takes. The process then exits with 0, or with 1 when something was still running. The broker
   delivers an unfinished message again.
 
@@ -86,7 +87,7 @@ All four answers carry `Cache-Control: no-store`.
 ## Operator example
 
 `deploy/systemd/x.conf.example` ships with the repository, and the configuration loader accepts it. It sets
-the operator address `127.0.0.1:9087`, the database URL above, the bus URL, the NKey seed path, the API
+the operator address `127.0.0.1:9087`, the product address `127.0.0.1:8094`, the database URL above, the bus URL, the NKey seed path, the API
 base URL `https://api.x.com`, 5 attempts, batch size 8 and a 2 second poll. The bearer-token path, the prices and the
 daily limits are in it as comments.
 

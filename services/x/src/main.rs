@@ -1,18 +1,22 @@
-//! The `ratatoskr-x` service binary: configuration, telemetry, database, admin listener and the
-//! supervised tasks.
+//! The `ratatoskr-x` service binary: configuration, telemetry, database, the admin and the product
+//! listener and the supervised tasks.
 //!
-//! The admin listener answers whether or not the broker does. The tasks of the bus start with the
+//! Both listeners answer whether or not the broker does. The tasks of the bus start with the
 //! first connection. A task that stops withdraws readiness and starts again; it never ends the
 //! process.
 
 use std::future::IntoFuture as _;
+use std::io;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Router;
 use ratatoskr_service_runtime::{Component, Readiness, Supervisor, connect_when_up};
 use ratatoskr_x::bootstrap::BootstrapError;
 use ratatoskr_x::bus::{connect_bus, spawn_bus_tasks, spawn_outbox_upkeep};
+use ratatoskr_x::read_api::product_router;
+use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use x_budget::gate::SystemClock;
 use x_budget::spend::{ResourcePrices, Spend, SpendGate};
@@ -22,7 +26,7 @@ use x_persistence::database::Database;
 use x_persistence::removal_acknowledgement::ResendPolicy;
 use x_sync::{AppBearerResolver, CapturePolicy, PublicCaptureWorker, PublicReader};
 
-/// How long the listener and the tasks get to finish after the shutdown started. It is longer than
+/// How long the listeners and the tasks get to finish after the shutdown started. It is longer than
 /// the 10 s of one call to the X API, so a paid answer is still stored.
 const SHUTDOWN_WINDOW: Duration = Duration::from_secs(15);
 
@@ -36,7 +40,7 @@ fn read_bearer_token(path: &str) -> Result<String, BootstrapError> {
     Ok(token.to_owned())
 }
 
-/// Loads configuration, starts telemetry and the database, serves the admin router beside the
+/// Loads configuration, starts telemetry and the database, serves the two listeners beside the
 /// supervised tasks, and drains on SIGINT or SIGTERM. Every failure returns through one typed path.
 ///
 /// # Errors
@@ -49,6 +53,7 @@ async fn run() -> Result<(), BootstrapError> {
         .map(|reads| Ok((read_bearer_token(&reads.bearer_token_path)?, reads.limits)))
         .transpose()
         .map_err(|error: BootstrapError| error)?;
+    let reads_links = reads.is_some();
 
     let telemetry = x_telemetry::build(config.telemetry.log_format, &config.telemetry.log_filter)?;
     let render_handle = telemetry.metrics_handle.clone();
@@ -63,7 +68,10 @@ async fn run() -> Result<(), BootstrapError> {
     let database = Database::connect(&config.database.url, config.database.max_connections).await?;
     database.apply_schema().await?;
     let worker = capture_worker(&config, &database, reads)?;
-    let listener = tokio::net::TcpListener::bind(&config.admin.listen_addr)
+    let listener = TcpListener::bind(&config.admin.listen_addr)
+        .await
+        .map_err(BootstrapError::Listener)?;
+    let product_listener = TcpListener::bind(&config.api.listen_addr)
         .await
         .map_err(BootstrapError::Listener)?;
 
@@ -83,12 +91,15 @@ async fn run() -> Result<(), BootstrapError> {
         async move { worker.keep_resolving(interval, attempt).await }
     });
     state.mark_started();
-    tracing::info!(addr = %config.admin.listen_addr, "the admin listener is bound");
+    tracing::info!(
+        admin = %config.admin.listen_addr,
+        api = %config.api.listen_addr,
+        "the listeners are bound"
+    );
 
-    let app = admin_router(Arc::clone(&state), move || render_handle.render());
-    let server = axum::serve(listener, app)
-        .with_graceful_shutdown(stop.clone().cancelled_owned())
-        .into_future();
+    let admin = admin_router(Arc::clone(&state), move || render_handle.render());
+    let product = product_router(database.clone(), reads_links);
+    let server = serve([(listener, admin), (product_listener, product)], &stop);
     tokio::pin!(server);
     let stopped = tokio::select! {
         result = &mut server => result.map_err(BootstrapError::Listener),
@@ -118,6 +129,20 @@ async fn run() -> Result<(), BootstrapError> {
     guard.shutdown();
     tracing::info!("shutdown complete");
     Ok(())
+}
+
+/// Serves both routers until `stop`, and then each open request to its end.
+async fn serve(
+    [(admin, admin_router), (product, product_router)]: [(TcpListener, Router); 2],
+    stop: &CancellationToken,
+) -> io::Result<()> {
+    let admin = axum::serve(admin, admin_router)
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .into_future();
+    let product = axum::serve(product, product_router)
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .into_future();
+    tokio::try_join!(admin, product).map(|_| ())
 }
 
 /// Builds the worker that finishes queued captures, with the paid reader when `reads` holds the

@@ -74,7 +74,7 @@ pub(crate) fn wire_timestamp(value: DateTime<Utc>) -> String {
     format!("{body}Z")
 }
 
-fn instant(value: DateTime<Utc>) -> Result<WireTimestamp, QueueError> {
+pub(crate) fn instant(value: DateTime<Utc>) -> Result<WireTimestamp, QueueError> {
     Ok(WireTimestamp::parse(&wire_timestamp(value))?)
 }
 

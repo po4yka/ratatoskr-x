@@ -11,6 +11,10 @@
 # to the Edge public API; the allocation table is docs/DEPLOYMENT_TARGET.md in the workspace.
 RATATOSKR__ADMIN__LISTEN_ADDR=127.0.0.1:9087
 
+# The product listener: the read routes under /v1/x and /v1/capabilities, for Edge on the same host. It
+# trusts the user that Edge names, so only a loopback address is accepted.
+RATATOSKR__API__LISTEN_ADDR=127.0.0.1:8094
+
 # Every Ratatoskr service connects to the one database `ratatoskr` as its own role. An administrator
 # creates the role with `deploy/postgres/role.sql` before the first start (after Platform's
 # `01-database-and-roles.sql`) and sets its password with `\password ratatoskr_x`.
