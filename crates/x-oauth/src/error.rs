@@ -53,6 +53,15 @@ pub enum FlowError {
     /// The authenticated provider identity does not belong to the account bound to the intent.
     #[error("the authenticated provider identity does not match the bound account")]
     ProviderIdentityMismatch,
+    /// The address is not the configured redirect address with one code and one state.
+    #[error("the address is not the redirect address with a code and a state")]
+    UnusableCallback,
+    /// X redirected with an error instead of a code, usually because the user declined.
+    #[error("X returned no authorization code: the consent was declined or refused")]
+    ConsentRefused,
+    /// The provider did not accept the authorization code.
+    #[error("the provider rejected the authorization code, which is valid for 30 seconds only")]
+    CodeRejected,
     /// The callback state matched no persisted intent.
     #[error("the callback state does not match any intent")]
     UnknownCallbackState,

@@ -9,6 +9,7 @@ pub mod oauth_intents;
 pub mod outbox;
 pub mod provider_spend;
 pub mod rate_limits;
+pub mod read_connections;
 pub mod sync_lock;
 
 #[cfg(feature = "test-support")]

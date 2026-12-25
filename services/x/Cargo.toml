@@ -46,6 +46,7 @@ ratatoskr-social-contracts.workspace = true
 sqlx.workspace = true
 wiremock.workspace = true
 nkeys = "0.6.0"
+reqwest.workspace = true
 
 [lints]
 workspace = true

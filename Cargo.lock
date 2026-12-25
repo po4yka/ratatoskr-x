@@ -2389,6 +2389,7 @@ dependencies = [
  "ratatoskr-x-persistence",
  "ratatoskr-x-sync",
  "ratatoskr-x-telemetry",
+ "reqwest",
  "serde_json",
  "sqlx",
  "thiserror",

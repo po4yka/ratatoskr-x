@@ -1,5 +1,5 @@
-//! The connection service: code exchange and activation, rotation-aware refresh,
-//! and revocation.
+//! The connection service: rotation-aware refresh, revocation, and the bookmark-write exchange.
+//! The read connection is in [`crate::connect`].
 
 use std::sync::Arc;
 
@@ -18,11 +18,11 @@ use crate::token_client::TokenClient;
 /// One wired connection service over one database, cipher, provider client, clock.
 #[derive(Clone)]
 pub struct ConnectionService {
-    db: Database,
-    cipher: TokenCipher,
-    client: TokenClient,
-    clock: Arc<dyn Clock>,
-    oauth: x_core::config::OauthConfig,
+    pub(crate) db: Database,
+    pub(crate) cipher: TokenCipher,
+    pub(crate) client: TokenClient,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) oauth: x_core::config::OauthConfig,
 }
 
 impl std::fmt::Debug for ConnectionService {
@@ -48,76 +48,6 @@ impl ConnectionService {
             clock,
             oauth,
         }
-    }
-
-    /// Exchanges an accepted intent's authorization code, audits scopes, and
-    /// activates the account with an encrypted credential.
-    ///
-    /// # Errors
-    /// Configuration absence, transport failure, scope downgrade, or any
-    /// persistence/cipher fault underneath.
-    pub async fn exchange_code(
-        &self,
-        account_id: uuid::Uuid,
-        accepted: &AcceptedCallback,
-        code: &str,
-    ) -> Result<(), FlowError> {
-        let redirect_uri = self
-            .oauth
-            .redirect_uri
-            .clone()
-            .filter(|uri| !uri.is_empty())
-            .ok_or(FlowError::Configuration)?;
-        let tokens = self
-            .client
-            .exchange_code(code, &redirect_uri, &accepted.code_verifier)
-            .await?;
-        let granted = observed_grant(tokens.scope.as_deref(), &self.oauth.read_scopes);
-        let missing = scope::missing_scopes(&self.oauth.read_scopes, &granted);
-        if !missing.is_empty() {
-            // The observed grant stays auditable in a non-active row even though
-            // the connection never activates.
-            x_persistence::credentials::insert_with_status(
-                &self.db,
-                &x_persistence::credentials::NewCredential {
-                    account_id,
-                    encrypted_payload: &[],
-                    granted_scopes: &granted,
-                    expires_at: None,
-                },
-                "expired",
-            )
-            .await
-            .map_err(Self::persistence)?;
-            return Err(FlowError::Downgrade {
-                missing_scopes: missing,
-            });
-        }
-        let payload = CredentialPayload {
-            access_token: tokens.access_token,
-            refresh_token: tokens.refresh_token,
-        };
-        let sealed = self
-            .cipher
-            .seal(account_id, Purpose::Credential, &payload.encode());
-        let expires_at = self.clock.now() + std::time::Duration::from_secs(tokens.expires_in);
-        x_persistence::credentials::insert_with_status(
-            &self.db,
-            &x_persistence::credentials::NewCredential {
-                account_id,
-                encrypted_payload: &sealed,
-                granted_scopes: &granted,
-                expires_at: Some(expires_at),
-            },
-            "active",
-        )
-        .await
-        .map_err(Self::persistence)?;
-        let now = self.clock.now();
-        x_persistence::credentials::set_account_state(&self.db, account_id, "connected", now)
-            .await
-            .map_err(Self::persistence)?;
-        Ok(())
     }
 
     /// Exchanges an accepted bookmark-write extension for its account-bound credential.
@@ -156,7 +86,7 @@ impl ConnectionService {
         let granted = observed_grant(tokens.scope.as_deref(), &required_scopes);
         let missing = scope::missing_scopes(&required_scopes, &granted);
         if !missing.is_empty() {
-            x_persistence::credentials::insert_rejected_write_grant(
+            x_persistence::credentials::insert_rejected_grant(
                 &self.db,
                 account_id,
                 &granted,
@@ -197,7 +127,7 @@ impl ConnectionService {
         {
             x_persistence::bookmark_write_authorizations::ActivationOutcome::Activated => Ok(()),
             x_persistence::bookmark_write_authorizations::ActivationOutcome::BindingMismatch => {
-                x_persistence::credentials::insert_rejected_write_grant(
+                x_persistence::credentials::insert_rejected_grant(
                     &self.db,
                     account_id,
                     &granted,
@@ -377,7 +307,7 @@ impl ConnectionService {
     }
 
     /// Maps persistence faults onto the flow error type.
-    fn persistence(error: PersistenceError) -> FlowError {
+    pub(crate) fn persistence(error: PersistenceError) -> FlowError {
         FlowError::Persistence(error)
     }
 }
@@ -385,7 +315,7 @@ impl ConnectionService {
 /// The granted scopes exactly as the provider echoed them. Per RFC 6749 §4.1.4
 /// an omitted scope parameter means granted-equals-requested, so the caller
 /// substitutes its requested set when this returns [`None`].
-fn observed_grant(scope: Option<&str>, requested: &[String]) -> Vec<String> {
+pub(crate) fn observed_grant(scope: Option<&str>, requested: &[String]) -> Vec<String> {
     match scope {
         Some(scope_string) => scope_string.split_whitespace().map(str::to_owned).collect(),
         None => requested.to_vec(),
