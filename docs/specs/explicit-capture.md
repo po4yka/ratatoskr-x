@@ -82,11 +82,12 @@ ends that capture only. The worker and the other captures continue.
 | Class | Last report of X |
 |---|---|
 | read | `running`, stage `analysis`, result `social.post` that points at `social_source:<id>`. Knowledge ends the operation |
-| no credits | `succeeded`, stage `capture_preserved`, the same result: the link is preserved without a text |
+| no credits, fifth Transient | `succeeded`, stage `capture_preserved`, the same result: the link is preserved without a text |
 | Deleted | `failed`, `social.source.deleted`, not retryable |
 | Inaccessible | `failed`, `social.source.unavailable`, not retryable |
-| fifth Transient | `failed`, `social.source.unavailable`, retryable |
 
+- Only an answer of X about the post ends as `failed`. When X gives no text for another reason, a rejected bearer token
+  included, the user keeps the link and can capture it again.
 - Exactly one of these reports exists for each operation. The marker `reported_at` is set in the transaction
   that writes the report. When two workers race for one capture, it is resolved once.
 - Every finished capture, `resolved` or `unavailable`, gets `next_attempt_at` equal to `reported_at` in that
@@ -95,7 +96,7 @@ ends that capture only. The worker and the other captures continue.
 ## Retry
 
 - After transient failure `n`, the next attempt waits `min(30 s * 4^(n-1), 30 min)`: 30 seconds, 2 minutes,
-  8 minutes, 30 minutes. The fifth failure is terminal. Permanent classes end at once. Each attempt passes the daily
+  8 minutes, 30 minutes. The fifth failure ends the attempts and preserves the link. Permanent classes end at once. Each attempt passes the daily
   limit again.
 - A worker holds a claimed capture for 120 seconds. After that, another worker can take it.
 - At a shutdown the worker finishes the capture that it resolves and starts no other.
@@ -104,6 +105,9 @@ ends that capture only. The worker and the other captures continue.
 
 - A source belongs to one owner and one provider post. Two owners who capture the same public post get
   different `social_source_id` values, and each gets only their own events.
+- `first_issued_at` is the time when Platform issued the first command for the post, and the place of the source in
+  [the list](read-routes.md). It is set with the source and never changed. A command that failed or that is older than a
+  deletion does not count, and one that arrives after the source exists changes nothing.
 - A link without a text is a source without a fact: no consumer hears of it. The first fact with a text is
   `social.source.captured.v1`, and each later one is `social.source.updated.v1`.
 - Every capture of a post with a known text publishes a fact with its `operation_id`, also when nothing changed.

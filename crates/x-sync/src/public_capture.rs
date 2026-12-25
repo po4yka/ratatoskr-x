@@ -43,7 +43,7 @@ const MAX_RETRY_SECONDS: i64 = 30 * 60;
 /// Retry and batching limits of the worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CapturePolicy {
-    /// Resolution attempts before a transient failure becomes terminal.
+    /// Resolution attempts before a transient failure leaves the link without a text.
     pub max_attempts: u32,
     /// Captures claimed per pass.
     pub batch_size: u32,
@@ -379,14 +379,13 @@ impl PublicCaptureWorker {
             Err(PublicPostFailure::Deleted) => {
                 self.terminate(capture, SourceUnavailability::Deleted).await
             }
-            // The credits or the limit of the X account are used: the same as the own limit.
-            Err(PublicPostFailure::CreditsExhausted) => self.preserve_link(capture).await,
             Err(PublicPostFailure::Transient) if self.has_attempts_left(claimed) => {
                 self.defer(claimed).await
             }
-            Err(PublicPostFailure::Transient) => {
-                self.terminate(capture, SourceUnavailability::Transient)
-                    .await
+            // X gave no verdict about the post, so the user keeps the link. Used credits are the
+            // same as the own limit, and a rejected key counts as transient.
+            Err(PublicPostFailure::CreditsExhausted | PublicPostFailure::Transient) => {
+                self.preserve_link(capture).await
             }
         }
     }

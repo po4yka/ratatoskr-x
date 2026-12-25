@@ -46,7 +46,7 @@ proxies the path unchanged. The route in Edge belongs to `ratatoskr-platform`.
 | `published_at` | When the author published the post, or `null` when X did not say it to this user |
 | `excerpt` | In a list: the first 280 characters of the text, or `null` |
 | `text` | In one post: the whole text, or `null` for a link that nobody has read |
-| `collected_at` | For a bookmark, the start of the scan that found it. For a capture, the time when the service stored the first one. It never changes |
+| `collected_at` | For a bookmark, the start of the scan that found it. For a capture, the time when Platform issued the first command for the post, so a backlog on the bus does not change the order. It never changes |
 | `media` | Always empty. No fact of a source names its media yet |
 | `acquisition` | `method` and `saved_authority` of the published facts: `official_api` with `authoritative_platform_state`, or `browser_extension` or `sent_link` with `explicit_user_capture` |
 | `bookmark` | For a bookmark, `first_observed_saved_at`, `last_observed_saved_at` and `observed_removed_at`. For a capture `null` |

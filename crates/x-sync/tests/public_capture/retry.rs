@@ -10,6 +10,7 @@ use ratatoskr_operation_contracts::OperationStatus;
 use x_persistence::test_support::TestDatabase;
 use x_sync::{PublicAnswer, PublicPostFailure, PublicPostResolver};
 
+use crate::limits::assert_only_the_link;
 use crate::support::*;
 
 #[tokio::test]
@@ -78,7 +79,7 @@ async fn transient_failures_back_off_30s_2min_8min_30min_and_then_succeed() {
 }
 
 #[tokio::test]
-async fn the_fifth_transient_failure_is_a_retryable_terminal_report() {
+async fn the_fifth_transient_failure_preserves_the_link() {
     let test = TestDatabase::create().await.expect("a disposable database");
     let capture = seed_capture(&test, 1, uuid(9, 1)).await;
     let resolver = ScriptedResolver::new((0..5).map(|_| Err(PublicPostFailure::Transient)));
@@ -92,28 +93,11 @@ async fn the_fifth_transient_failure_is_a_retryable_terminal_report() {
     }
     assert_eq!(reports(&test).await.len(), 0);
     let summary = worker.run_due_once().await.expect("the fifth pass");
-    assert_eq!((summary.deferred, summary.unavailable), (0, 1));
+    assert_eq!((summary.deferred, summary.links), (0, 1));
 
-    let reported = reports(&test).await;
-    assert_eq!(reported.len(), 1);
-    assert_eq!(
-        reported.first().expect("the element exists").1.status,
-        OperationStatus::Failed
-    );
-    let error = reported
-        .first()
-        .expect("the element exists")
-        .1
-        .error
-        .clone()
-        .expect("an error");
-    assert_eq!(error.code.as_str(), "social.source.unavailable");
-    assert!(error.retryable, "the user may try again later");
+    assert_only_the_link(&test, &capture).await;
     let state = capture_state(&test, capture.capture_id).await;
-    assert_eq!(
-        (state.0.as_str(), state.1, state.3),
-        ("unavailable", 5, true)
-    );
+    assert_eq!((state.0.as_str(), state.1, state.3), ("resolved", 5, true));
     let again = worker.run_due_once().await.expect("nothing is left");
     assert_eq!(again.claimed, 0);
     assert_eq!(resolver.calls(), 5);

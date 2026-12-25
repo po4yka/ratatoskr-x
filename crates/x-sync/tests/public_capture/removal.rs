@@ -205,11 +205,29 @@ async fn a_link_of_a_deleted_post_goes_without_a_fact_and_a_restored_post_is_a_n
     .expect("the time of the deletion stays");
     assert_eq!(removed_at, clock.current());
 
-    seed_capture(&test, 3, owner).await;
+    let restored_capture = seed_capture(&test, 3, owner).await;
+    let issued_at = removed_at + chrono::Duration::minutes(5);
+    sqlx::query("update x_archive.explicit_captures set issued_at = $2 where capture_id = $1")
+        .bind(restored_capture.capture_id)
+        .bind(issued_at)
+        .execute(test.database.pool())
+        .await
+        .expect("the command came after the deletion");
     worker.run_due_once().await.expect("the restored post");
     let restored = source_ids(&test, owner).await;
     assert_eq!(restored.len(), 1);
     assert_ne!(restored, first, "a new source identity");
     assert_eq!(envelopes(&test, "social.source.captured.v1").await.len(), 1);
+    let place: DateTime<Utc> = sqlx::query_scalar(
+        "select first_issued_at from x_archive.explicit_sources where owner = $1",
+    )
+    .bind(owner)
+    .fetch_one(test.database.pool())
+    .await
+    .expect("the new source");
+    assert_eq!(
+        place, issued_at,
+        "the captures before the deletion do not count"
+    );
     test.cleanup().await.expect("cleanup drops the database");
 }
