@@ -2,8 +2,8 @@
 
 How a Ratatoskr user connects an X account with the OAuth 2.0 authorization code flow and PKCE, how the tokens
 are stored, refreshed and revoked, and how the separate permission to change bookmarks is granted. The library
-implements this. The command `ratatoskr-x-bookmarks connect` runs the read connection. The service has no route for it,
-and nothing runs the permission to change bookmarks yet.
+implements this. The commands `connect` and `disconnect` of `ratatoskr-x-bookmarks` run the read connection. The service
+has no route for it, and nothing runs the permission to change bookmarks yet.
 
 ## The connect command
 
@@ -29,6 +29,15 @@ example after `reauth_required`.
 - The check of the X user is one `GET /2/users/me`. X can bill it as one user read. The daily limit of
   [live-bookmark-source](live-bookmark-source.md) does not count it.
 
+## The disconnect command
+
+`ratatoskr-x-bookmarks disconnect <user-uuid>` ends the connection as [Revocation](#revocation) says. The archive keeps
+the posts and bookmarks, and a later `connect` of the same X account continues them.
+
+- It needs the same keys as `connect`; a missing one ends with status 78 and changes nothing.
+- Status 0 means that no token is stored any more, also when the user has no account. When X did not confirm, the output
+  says so and names the page of X where the owner removes the app.
+
 ## Configuration
 
 Keys after `RATATOSKR__OAUTH__`:
@@ -37,7 +46,8 @@ Keys after `RATATOSKR__OAUTH__`:
 |---|---|
 | `CLIENT_ID`, `CLIENT_SECRET`, `REDIRECT_URI` | none; without them the flow ends with a typed configuration error |
 | `AUTHORIZE_URL` | `https://x.com/i/oauth2/authorize` |
-| `TOKEN_URL`, `REVOCATION_URL` | `https://api.x.com/2/oauth2/token` |
+| `TOKEN_URL` | `https://api.x.com/2/oauth2/token` |
+| `REVOCATION_URL` | `https://api.x.com/2/oauth2/revoke` |
 | `READ_SCOPES` | `users.read tweet.read bookmark.read offline.access` |
 | `INTENT_TTL_SECONDS` | 600 |
 
@@ -113,15 +123,13 @@ concurrent refreshes each use the token that is current at their turn.
 
 ## Revocation
 
-- Revoking sends the current access token to the revocation endpoint. Any complete answer is enough, also a refusal.
-  Then the stored payload is emptied, and the credential and the account become `revoked`.
-- Planned: the local tokens are erased whether or not the provider confirms. Today, when the endpoint cannot be
-  reached, the call fails and nothing is erased; the caller must repeat it.
-- Planned: revocation erases every stored payload of the account. Today it erases only the newest active credential.
-  A credential that expired or that a write grant replaced keeps its encrypted tokens until the next connection.
-- Planned: the default of `REVOCATION_URL` becomes `https://api.x.com/2/oauth2/revoke`, which the X documentation names.
-  Nothing calls the revocation today.
-- Revoking an account without an active credential succeeds without contact to the provider and changes nothing.
+- One transaction erases every stored payload of the account, also of expired and replaced credentials, ends the
+  permission to change bookmarks, and makes the account `revoked`. It waits for a refresh that is running.
+- Then both tokens of each erased payload go to the revocation endpoint. A failure there restores nothing and is not
+  tried again, because the tokens are gone.
+- The result says whether X confirmed all of them. It did not when X was not reached, when it refused, or when a payload
+  could not be decrypted. The grant can then still exist at X until the owner removes the app there.
+- Revoking an account without a stored token makes it `revoked` without contact to X.
 
 ## Permission to change bookmarks
 

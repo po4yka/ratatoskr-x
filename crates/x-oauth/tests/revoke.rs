@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use x_oauth::cipher::{Purpose, TokenCipher};
 use x_oauth::clock::Clock;
 use x_oauth::payload::CredentialPayload;
-use x_oauth::service::ConnectionService;
+use x_oauth::service::{ConnectionService, Revocation};
 use x_oauth::token_client::TokenClient;
 use x_persistence::credentials;
 use x_persistence::test_support::TestDatabase;
@@ -157,7 +157,8 @@ async fn revocation_scrubs_local_material() {
     )
     .await;
 
-    service.revoke(account).await.expect("revocation succeeds");
+    let ended = service.revoke(account).await.expect("revocation succeeds");
+    assert_eq!(ended, Revocation::Confirmed);
 
     let row = credentials::latest_for_account(&test.database, account)
         .await
@@ -178,11 +179,13 @@ async fn revocation_scrubs_local_material() {
     );
 
     let bodies = captured.snapshot();
-    assert_eq!(bodies.len(), 1, "exactly one provider call happened");
-    assert!(
-        bodies[0].contains("token=PLACEHOLDER-access-token-rotated"),
-        "the current access token is presented to the revocation endpoint: {}",
-        bodies[0]
+    assert_eq!(
+        bodies,
+        [
+            "token=PLACEHOLDER-refresh-token-rotated",
+            "token=PLACEHOLDER-access-token-rotated"
+        ],
+        "both tokens are presented to the revocation endpoint"
     );
 
     test.cleanup().await.expect("cleanup drops the database");
@@ -215,10 +218,11 @@ async fn revocation_is_idempotent_without_repeat_provider_contact() {
     .await
     .expect("the already-revoked credential seeds");
 
-    service
+    let ended = service
         .revoke(account)
         .await
         .expect("revoking an already-revoked connection succeeds idempotently");
+    assert_eq!(ended, Revocation::NothingStored);
     assert!(
         captured.snapshot().is_empty(),
         "no further provider request may happen for an already-revoked connection"
@@ -251,9 +255,55 @@ async fn revocation_is_idempotent_without_repeat_provider_contact() {
         .expect("the account query succeeds")
         .expect("the seeded account exists");
     assert_eq!(
-        state, "connected",
-        "a silent revocation leaves the untouched account consistent"
+        state, "revoked",
+        "an account that holds no token is not connected"
     );
 
     test.cleanup().await.expect("cleanup drops the database");
+}
+
+/// The owner asked to end the connection, so X cannot keep the tokens here by not answering.
+#[tokio::test]
+async fn every_token_is_erased_also_when_x_does_not_answer_or_a_payload_cannot_be_read() {
+    let test = TestDatabase::create().await.expect("a disposable database");
+    let service = wired_service(&test, "http://127.0.0.1:1/2/oauth2/revoke".to_owned());
+    let account = seed_account(&test, "revoke-offline-user").await;
+    let other = seed_account(&test, "another-user").await;
+    for owner in [account, account, other] {
+        let tokens = CredentialPayload {
+            access_token: "PLACEHOLDER-access-token".to_owned(),
+            refresh_token: "PLACEHOLDER-refresh-token".to_owned(),
+        };
+        seed_active_credential(&test, owner, tokens).await;
+    }
+    sqlx::query(
+        "update x_archive.credentials set status = 'expired', encrypted_payload = '\\x00' \
+         where id = (select id from x_archive.credentials where account_id = $1 \
+                     order by created_at, id limit 1)",
+    )
+    .bind(account)
+    .execute(test.database.pool())
+    .await
+    .expect("one credential expires and becomes unreadable");
+
+    let ended = service
+        .revoke(account)
+        .await
+        .expect("the tokens are erased");
+
+    let held: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+        "select account_id, status from x_archive.credentials \
+         where encrypted_payload <> ''::bytea",
+    )
+    .fetch_all(test.database.pool())
+    .await
+    .expect("the credentials are readable");
+    let state = credentials::account_state(&test.database, account)
+        .await
+        .expect("the account query succeeds");
+    test.cleanup().await.expect("cleanup drops the database");
+
+    assert_eq!(ended, Revocation::Unconfirmed);
+    assert_eq!(held, [(other, "active".to_owned())]);
+    assert_eq!(state.as_deref(), Some("revoked"));
 }

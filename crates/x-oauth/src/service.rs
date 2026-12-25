@@ -25,6 +25,17 @@ pub struct ConnectionService {
     pub(crate) oauth: x_core::config::OauthConfig,
 }
 
+/// What X said about the tokens that were erased here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revocation {
+    /// No token was stored, so X was not asked.
+    NothingStored,
+    /// X confirmed the revocation of every token.
+    Confirmed,
+    /// X did not confirm the revocation of every token, so the grant can still exist there.
+    Unconfirmed,
+}
+
 impl std::fmt::Debug for ConnectionService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ConnectionService([redacted])")
@@ -258,52 +269,45 @@ impl ConnectionService {
         Ok(())
     }
 
-    /// Revokes the connection at the provider and scrubs local material idempotently.
+    /// Erases every stored token of the account and then asks X to revoke them.
+    ///
+    /// The local tokens go first, so an X that does not answer keeps nothing here.
     ///
     /// # Errors
-    /// Only when a transport-class failure prevents even notifying the provider of a
-    /// still-active credential; already-revoked and absent credentials succeed.
-    pub async fn revoke(&self, account_id: uuid::Uuid) -> Result<(), FlowError> {
-        let mut tx = self
-            .db
-            .pool()
-            .begin()
-            .await
-            .map_err(PersistenceError::Query)
-            .map_err(Self::persistence)?;
-        // Already-revoked or absent credentials succeed silently: no provider
-        // contact, nothing to scrub, state stays consistent.
-        let Some(row) = x_persistence::credentials::lock_active_for_account(&mut tx, account_id)
-            .await
-            .map_err(Self::persistence)?
-        else {
-            tx.commit()
-                .await
-                .map_err(x_persistence::error::PersistenceError::Query)
-                .map_err(Self::persistence)?;
-            return Ok(());
-        };
-        let opened = self
-            .cipher
-            .open(account_id, Purpose::Credential, &row.encrypted_payload)
-            .map_err(FlowError::Cipher)?;
-        let stored =
-            CredentialPayload::decode(&opened).map_err(|_| FlowError::MalformedProviderResponse)?;
-        // Best-effort notification: any completed response confirms it; only a
-        // transport failure aborts before local scrubbing.
-        self.client.revoke(&stored.access_token).await?;
-        x_persistence::credentials::scrub_revoke_tx(&mut tx, row.id)
-            .await
-            .map_err(Self::persistence)?;
-        let now = self.clock.now();
-        x_persistence::credentials::set_account_state_tx(&mut tx, account_id, "revoked", now)
-            .await
-            .map_err(Self::persistence)?;
-        tx.commit()
-            .await
-            .map_err(x_persistence::error::PersistenceError::Query)
-            .map_err(Self::persistence)?;
-        Ok(())
+    /// [`FlowError::Persistence`] when the database fails. Nothing changes then.
+    pub async fn revoke(&self, account_id: uuid::Uuid) -> Result<Revocation, FlowError> {
+        let erased = x_persistence::read_connections::erase_connection(
+            &self.db,
+            account_id,
+            self.clock.now(),
+        )
+        .await
+        .map_err(Self::persistence)?;
+        if erased.is_empty() {
+            return Ok(Revocation::NothingStored);
+        }
+        let mut confirmed = true;
+        for sealed in erased {
+            let tokens = self
+                .cipher
+                .open(account_id, Purpose::Credential, &sealed)
+                .ok()
+                .and_then(|opened| CredentialPayload::decode(&opened).ok());
+            let Some(tokens) = tokens else {
+                confirmed = false;
+                continue;
+            };
+            for token in [&tokens.refresh_token, &tokens.access_token] {
+                if !token.is_empty() {
+                    confirmed &= self.client.revoke(token).await;
+                }
+            }
+        }
+        Ok(if confirmed {
+            Revocation::Confirmed
+        } else {
+            Revocation::Unconfirmed
+        })
     }
 
     /// Maps persistence faults onto the flow error type.
