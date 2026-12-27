@@ -1,5 +1,5 @@
-//! The product listener: the read routes below `/v1/x`, which Edge proxies unchanged, and the
-//! capability document beside them.
+//! The product listener: the read routes below `/v1/x`, which Edge proxies unchanged, the
+//! capability document beside them, and the internal route of [`crate::restatements`].
 //!
 //! Edge authenticates the user and names them in `x-ratatoskr-user-id`. The listener is loopback
 //! only, so the header is trusted. Every answer is `no-store`, and every refusal is a contract error
@@ -21,6 +21,8 @@ use uuid::Uuid;
 use x_persistence::database::Database;
 use x_sync::library::{self, LibraryError, ListedPost, PageKey, Post};
 
+use crate::restatements;
+
 const USER_HEADER: &str = "x-ratatoskr-user-id";
 const DEFAULT_LIMIT: u8 = 25;
 const MAX_LIMIT: u8 = 100;
@@ -40,6 +42,7 @@ pub fn product_router(database: Database, reads_links: bool) -> Router {
             "/v1/capabilities",
             get(async move || Json(Capabilities::new(reads_links))),
         )
+        .merge(restatements::router())
         .fallback(async || Refusal::NoRoute)
         .method_not_allowed_fallback(async || Refusal::MethodNotAllowed)
         .layer(middleware::map_response(no_store))
@@ -174,10 +177,12 @@ fn decode_cursor(value: &str) -> Option<PageKey> {
 
 /// Why a request got no document.
 #[derive(Debug, Clone, Copy)]
-enum Refusal {
+pub(crate) enum Refusal {
     Unauthenticated,
     Invalid,
     NoPost,
+    NoSource,
+    InvalidRestatement,
     NoRoute,
     MethodNotAllowed,
     Unavailable,
@@ -209,6 +214,16 @@ impl Refusal {
                 StatusCode::NOT_FOUND,
                 "x.post.not_found",
                 "The post does not exist.",
+            ),
+            Self::NoSource => (
+                StatusCode::NOT_FOUND,
+                "x.library.source_not_found",
+                "The source does not exist.",
+            ),
+            Self::InvalidRestatement => (
+                StatusCode::BAD_REQUEST,
+                "x.library.invalid_request",
+                "The request to state a source again is not valid.",
             ),
             Self::NoRoute => (
                 StatusCode::NOT_FOUND,

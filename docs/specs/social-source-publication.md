@@ -41,11 +41,38 @@ reading the X schema. This file covers posts from account synchronization;
 - The source, its revision and its outbox event commit together, in the transaction that stores the page. If
   the outbox record cannot be written, neither the change nor the event exists.
 - An unchanged observation of the synchronization keeps one source and adds no event. A new capture of a post whose
-  text is known adds an `updated` event for its operation. A redelivered command adds none.
+  text is known adds an `updated` event for its operation. A redelivered command adds none. A [restatement](#restatement)
+  adds one.
 - Sources are published for each stored bookmark page, before the snapshot completes, because the content of
   a page is valid also when the snapshot fails.
 - A source that was removed emits no later captured or updated event, see
   [compliance-revalidation](compliance-revalidation.md).
 - Folder snapshots publish no sources.
 
-Tests: `crates/x-sync/tests/social_sources.rs`, `crates/x-sync/tests/social_source_events.rs`.
+## Restatement
+
+`POST /internal/library/restatements` on the product listener states one unchanged source again. Edge calls it on
+the same host when the owner brings a deleted item back to the library, after `POST /internal/library/returns` of Knowledge.
+Knowledge kept nothing of the item and only consumes the fact. The body is
+`{"owner": "<user id>", "family": "social", "source_id": "<social_source_id>"}`, and an unknown member is refused.
+
+| Answer | Meaning |
+|---|---|
+| `200` `{"state":"stated"}` | One `social.source.updated.v1` with the present snapshot is in the outbox |
+| `200` `{"state":"unavailable"}` | The source is there, but its account is disconnected (`revoked`), or nobody has read the text of the link |
+| `404` `x.library.source_not_found` | The source is unknown, of another owner, or was removed. The three look the same |
+| `400` `x.library.invalid_request` | The body, or the family |
+| `503` `x.archive.unavailable` | The database failed. The caller tries again |
+
+- The fact is the ordinary one with a new event id. Its snapshot is the last published one of a synchronized post, and the
+  one that the captures of the owner give for a captured post. It names no operation and no cause.
+- A second call states the source a second time. No source and no revision changes, so the next synchronization publishes
+  what it would have published anyway.
+- No request goes to X.
+- A captured post depends on no account. An account in another state than `revoked` lets its posts go out, because the owner
+  took nothing back.
+- The route answers only a peer on this host. Any other peer gets the answer of an unknown route, and Edge does not proxy
+  the path.
+
+Tests: `crates/x-sync/tests/social_sources.rs`, `crates/x-sync/tests/social_source_events.rs`,
+`services/x/tests/library_restatements.rs`.
