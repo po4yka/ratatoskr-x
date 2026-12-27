@@ -80,6 +80,20 @@ async fn the_service_serves_the_read_routes_and_stops() {
         .await
         .expect("JSON");
     assert_eq!(list, json!({"items": [], "next_cursor": null}));
+    // The process knows the address of its peer, so a caller on this host reaches the internal route.
+    let restatement = client
+        .post(format!("{base}/internal/library/restatements"))
+        .json(&json!({
+            "owner": "018f0000-0000-7000-8000-000000000005",
+            "family": "social",
+            "source_id": "018f0000-0000-7000-8000-000000000006"
+        }))
+        .send()
+        .await
+        .expect("the route answers");
+    assert_eq!(restatement.status(), 404);
+    let restatement: Value = restatement.json().await.expect("JSON");
+    assert_eq!(restatement["code"], "x.library.source_not_found");
     // The operator routes are on their own listener.
     let ready = client
         .get(format!("{base}/health/ready"))

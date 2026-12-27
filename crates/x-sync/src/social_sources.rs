@@ -258,6 +258,20 @@ pub(crate) async fn publish_bookmark_sources(
     Ok(unpublished)
 }
 
+/// Serializes every change of one account's source for one post.
+pub(crate) async fn lock_source(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account_id: Uuid,
+    post_id: Uuid,
+) -> Result<(), SnapshotError> {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("social_source:{account_id}:{post_id}"))
+        .execute(&mut **transaction)
+        .await
+        .map_err(SnapshotError::Query)?;
+    Ok(())
+}
+
 async fn load_source(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     account_id: Uuid,
@@ -290,12 +304,7 @@ async fn publish_source(
     captured_at: DateTime<Utc>,
 ) -> Result<bool, SnapshotError> {
     let provenance = BOOKMARK_PROVENANCE;
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("social_source:{account_id}:{post_id}"))
-        .execute(&mut **transaction)
-        .await
-        .map_err(SnapshotError::Query)?;
-
+    lock_source(transaction, account_id, post_id).await?;
     let loaded = load_source(transaction, account_id, post_id).await?;
     if loaded.removed_at.is_some() {
         return Ok(true);

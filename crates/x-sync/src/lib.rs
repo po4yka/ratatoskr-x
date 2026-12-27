@@ -16,6 +16,7 @@ mod pages;
 mod persist;
 mod public_capture;
 mod public_post;
+mod restatement;
 mod social_sources;
 mod writeback;
 
@@ -60,6 +61,7 @@ pub use official_bookmarks::{
     OfficialBookmarkSource,
 };
 pub use pages::{BookmarkPage, BookmarkPageSource, BookmarkSourceError, StopReason};
+pub use restatement::{Restatement, RestatementError, restate_source};
 pub use writeback::{
     BookmarkAction, BookmarkAdmissionRefusal, BookmarkDryRunOutcome, BookmarkDryRunResult,
     BookmarkMutationProvider, BookmarkProviderError, BookmarkProviderEvidence,

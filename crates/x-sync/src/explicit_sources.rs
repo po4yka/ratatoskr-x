@@ -7,7 +7,9 @@
 use chrono::{DateTime, Utc};
 use ratatoskr_identifiers::{CommandId, EntityRef, EventId, OperationId, SocialSourceId, UserId};
 use ratatoskr_operation_contracts::OperationReported;
-use ratatoskr_social_contracts::{SocialSourceRemoved, handed_over_report, report_envelope};
+use ratatoskr_social_contracts::{
+    SocialSourceRemoved, SocialSourceSnapshot, handed_over_report, report_envelope,
+};
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 use sqlx::{Postgres, Transaction};
@@ -235,6 +237,74 @@ impl From<KnownRow> for KnownSource {
     }
 }
 
+/// The source of an owner for one post, or [`None`] when no text of it is known.
+async fn known_source(
+    transaction: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    provider_post_id: &str,
+) -> Result<Option<KnownSource>, PublicCaptureError> {
+    let known: Option<KnownRow> = sqlx::query_as(
+        "select social_source_id, acquisition, author_provider_id, author_username, \
+                author_display_name, text, long_text, published_at, captured_at, \
+                current_content_digest is not null \
+           from x_archive.explicit_sources \
+          where owner = $1 and provider_post_id = $2 and text is not null",
+    )
+    .bind(owner)
+    .bind(provider_post_id)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(PublicCaptureError::Query)?;
+    Ok(known.map(KnownSource::from))
+}
+
+/// The contract snapshot of a source whose text is known.
+fn known_snapshot(
+    owner: Uuid,
+    provider_post_id: &str,
+    known: &KnownSource,
+    digest: &Value,
+) -> Result<SocialSourceSnapshot, PublicCaptureError> {
+    let permalink = permalink(provider_post_id, known.author_username.as_deref());
+    let facts = SourceFacts {
+        provider_id: provider_post_id,
+        text: &known.text,
+        long_text: known.long_text.as_deref(),
+        published_at: known.published_at,
+        availability: "active",
+        author_provider_id: known.author_provider_id.as_deref(),
+        author_username: known.author_username.as_deref(),
+        author_display_name: known.author_display_name.as_deref(),
+        expanded_urls: &[],
+        permalink: Some(&permalink),
+    };
+    Ok(facts.snapshot(
+        known.social_source_id,
+        owner,
+        digest,
+        known.captured_at,
+        SourceProvenance {
+            acquisition: &known.acquisition,
+            saved_authority: "explicit_user_capture",
+        },
+    )?)
+}
+
+/// The published snapshot of a captured post as the archive holds it now, or [`None`] when no fact
+/// about the post was published or its text is not known.
+pub(crate) async fn published_snapshot(
+    transaction: &mut Transaction<'_, Postgres>,
+    owner: Uuid,
+    provider_post_id: &str,
+) -> Result<Option<SocialSourceSnapshot>, PublicCaptureError> {
+    let known = known_source(transaction, owner, provider_post_id).await?;
+    let Some(known) = known.filter(|known| known.was_published) else {
+        return Ok(None);
+    };
+    let digest = text_digest(provider_post_id, &known)?;
+    known_snapshot(owner, provider_post_id, &known, &digest).map(Some)
+}
+
 /// Answers a capture from the text that the archive knows for this owner: publishes the source with
 /// the waiting operation and hands the operation over to Knowledge. Returns [`None`], and changes
 /// nothing, when no text is known.
@@ -246,45 +316,12 @@ pub(crate) async fn answer_from_archive(
     capture: &Capture,
     now: DateTime<Utc>,
 ) -> Result<Option<SocialSourceId>, PublicCaptureError> {
-    let known: Option<KnownRow> = sqlx::query_as(
-        "select social_source_id, acquisition, author_provider_id, author_username, \
-                author_display_name, text, long_text, published_at, captured_at, \
-                current_content_digest is not null \
-           from x_archive.explicit_sources \
-          where owner = $1 and provider_post_id = $2 and text is not null",
-    )
-    .bind(capture.owner)
-    .bind(&capture.provider_post_id)
-    .fetch_optional(&mut **transaction)
-    .await
-    .map_err(PublicCaptureError::Query)?;
-    let Some(known) = known.map(KnownSource::from) else {
+    let known = known_source(transaction, capture.owner, &capture.provider_post_id).await?;
+    let Some(known) = known else {
         return Ok(None);
     };
     let digest = text_digest(&capture.provider_post_id, &known)?;
-    let permalink = permalink(&capture.provider_post_id, known.author_username.as_deref());
-    let snapshot = SourceFacts {
-        provider_id: &capture.provider_post_id,
-        text: &known.text,
-        long_text: known.long_text.as_deref(),
-        published_at: known.published_at,
-        availability: "active",
-        author_provider_id: known.author_provider_id.as_deref(),
-        author_username: known.author_username.as_deref(),
-        author_display_name: known.author_display_name.as_deref(),
-        expanded_urls: &[],
-        permalink: Some(&permalink),
-    }
-    .snapshot(
-        known.social_source_id,
-        capture.owner,
-        &digest,
-        known.captured_at,
-        SourceProvenance {
-            acquisition: &known.acquisition,
-            saved_authority: "explicit_user_capture",
-        },
-    )?;
+    let snapshot = known_snapshot(capture.owner, &capture.provider_post_id, &known, &digest)?;
     sqlx::query(
         "update x_archive.explicit_sources set current_content_digest = $2::jsonb \
           where social_source_id = $1",

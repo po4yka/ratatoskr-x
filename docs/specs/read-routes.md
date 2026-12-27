@@ -20,7 +20,8 @@ proxies the path unchanged. The route in Edge belongs to `ratatoskr-platform`.
 | `GET /v1/x/posts/{source_id}` | One post | [post.json](../examples/read-routes/post.json) |
 | `GET /v1/capabilities` | [What this service offers](#capabilities) | |
 
-- Nothing else answers. Another path is `404` and another method on a route is `405`.
+- Nothing else answers a user. Another path is `404` and another method on a route is `405`. The listener also has the
+  internal route of a [restatement](social-source-publication.md#restatement), for a caller on this host.
 - Every answer has `Cache-Control: no-store`.
 - A time is a contract `WireTimestamp`: RFC 3339 in UTC with `Z`.
 - Each example is the answer of the real handler to synthetic rows. A test fails when a file and the handler differ.

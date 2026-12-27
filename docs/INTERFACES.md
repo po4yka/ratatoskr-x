@@ -3,7 +3,8 @@
 ## Inbound
 
 The loopback product listener serves the [read routes](specs/read-routes.md) under `/v1/x` and `GET /v1/capabilities` to
-Platform's Edge.
+Platform's Edge. It also serves `POST /internal/library/restatements` to Knowledge on the same host, which states one source
+again ([social source publication](specs/social-source-publication.md#restatement)). Edge does not proxy that route.
 
 OAuth connect/callback/refresh/revoke, bookmark sync/full snapshot, folder sync, bookmark add/remove, compliance revalidation, and operation commands.
 

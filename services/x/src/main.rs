@@ -7,6 +7,7 @@
 
 use std::future::IntoFuture as _;
 use std::io;
+use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -139,6 +140,8 @@ async fn serve(
     let admin = axum::serve(admin, admin_router)
         .with_graceful_shutdown(stop.clone().cancelled_owned())
         .into_future();
+    // One product route answers only callers on this host, so it needs the address of the peer.
+    let product_router = product_router.into_make_service_with_connect_info::<SocketAddr>();
     let product = axum::serve(product, product_router)
         .with_graceful_shutdown(stop.clone().cancelled_owned())
         .into_future();
